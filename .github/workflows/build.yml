@@ -1,0 +1,27 @@
+name: Build VST3 (Windows)
+on: [push, workflow_dispatch]
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests
+        run: g++ -O2 -std=c++17 -I Source Tests/test_core.cpp Source/Core/*.cpp -o test_core && ./test_core
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --target GuitarMatch_VST3
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item -Recurse "build/GuitarMatch_artefacts/Release/VST3/Guitar Match.vst3" dist/
+          Copy-Item "Docs/*.md" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuitarMatch-VST3
+          path: dist/

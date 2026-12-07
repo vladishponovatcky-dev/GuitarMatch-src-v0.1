@@ -1,0 +1,99 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "FxHost.h"
+#include "ToneMatch.h"
+
+// Guitar Match: эффект на гитарный канал FL. Внутри — Guitar Rig 6.
+// Референс (трек) + запись твоей гитары → подбор ручек Guitar Rig.
+class GuitarMatchProcessor : public juce::AudioProcessor
+{
+public:
+    GuitarMatchProcessor();
+    ~GuitarMatchProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "Guitar Match"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // ---- Guitar Rig ----
+    FxSlot rig;
+    void loadRig (const juce::PluginDescription& d, std::function<void (const juce::String&)> done);
+
+    // ---- референс (поток сообщений) ----
+    bool loadReference (const juce::File& f, juce::String& error);
+    const std::vector<float>& refAudio() const { return ref; }
+    double refRate() const { return refSr; }
+    juce::File refFile() const { return refPath; }
+    void setSelection (double a, double b);              // секунды
+    double selStart() const { return selA; }
+    double selEnd() const { return selB; }
+    const std::vector<float>& refPrint() const { return refFp; }
+    int refGainClass() const { return refClass; }
+    void setPreview (bool on);
+    bool isPreviewing() const { return previewing.load(); }
+    double previewSeconds() const { return previewPos.load() / juce::jmax (1.0, refSr); }
+
+    // ---- твоя гитара ----
+    static constexpr double kMaxRecSec = 30.0;
+    void startRecording();
+    void stopRecording();                                 // сохраняет запись в AppData
+    bool isRecording() const { return recording.load(); }
+    double recordedSeconds() const { return recLen.load() / juce::jmax (1.0, hostSr); }
+    bool loadGuitar (const juce::File& f, juce::String& error);
+    const std::vector<float>& guitarAudio() const { return di; }
+    double guitarRate() const { return diSr; }
+    const std::vector<float>& guitarPrint() const { return diFp; }
+    float inputLevel() const { return inLevel.load(); }
+
+    // ---- подбор ----
+    ToneMatch match;
+    double sampleRate() const { return hostSr; }
+    std::function<void()> onChanged;                      // окно обновит всё
+
+    juce::AudioFormatManager formats;
+
+private:
+    double hostSr = 44100.0;
+    int blockSize = 512;
+
+    std::vector<float> ref;
+    double refSr = 44100.0;
+    juce::File refPath;
+    double selA = 0.0, selB = 0.0;
+    std::vector<float> refFp;
+    int refClass = -1;
+    juce::SpinLock refLock;
+    std::atomic<bool> previewing { false };
+    std::atomic<double> previewPos { 0.0 };
+
+    std::vector<float> recBuf;
+    std::atomic<int> recLen { 0 };
+    std::atomic<bool> recording { false };
+    std::vector<float> di;
+    double diSr = 44100.0;
+    std::vector<float> diFp;
+    std::atomic<float> inLevel { 0.0f };
+
+    void analyseReference();
+    void analyseGuitar();
+    juce::File guitarFile() const;
+    bool readMono (const juce::File& f, std::vector<float>& out, double& rate, double maxSec, juce::String& error);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GuitarMatchProcessor)
+};
