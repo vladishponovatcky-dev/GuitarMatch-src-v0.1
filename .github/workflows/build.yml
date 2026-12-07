@@ -9,6 +9,8 @@ jobs:
         run: g++ -O2 -std=c++17 -I Source Tests/test_core.cpp Source/Core/*.cpp -o test_core && ./test_core
   screenshot:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Deps
@@ -17,6 +19,12 @@ jobs:
         run: cmake -B bshot -DGM_SHOT=ON -DCMAKE_BUILD_TYPE=Release && cmake --build bshot --target GuitarMatchShot -j4
       - name: Shot
         run: xvfb-run -a "$(find bshot -type f -name GuitarMatchShot -perm -u+x | head -1)" "$PWD/shots"
+      - name: Publish shots to branch ci-shots
+        run: |
+          mkdir pub && cp shots/*.png pub/ && cd pub
+          git init -q -b ci-shots && git add . 
+          git -c user.name=ci -c user.email=ci@local commit -qm "shots ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-shots
       - uses: actions/upload-artifact@v4
         with:
           name: GuitarMatch-screenshots
