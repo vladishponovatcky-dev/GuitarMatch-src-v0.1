@@ -2,7 +2,9 @@
 #include "PluginProcessor.h"
 #include "Theme.h"
 
-// Осциллограмма с выделением мышью (референс) или без (твоя гитара)
+// Дизайн «педалборд»: голова усилителя с Guitar Rig сверху, три цветные педали снизу.
+
+// Осциллограмма на «ЖК-экране» педали; у референса — выделение мышью
 class WaveView : public juce::Component
 {
 public:
@@ -20,11 +22,19 @@ public:
     std::function<void()> onClickEmpty;
 
 private:
-    std::vector<float> peaks;  // max |x| по столбцам
+    std::vector<float> peaks;
     double length = 0.0, selA = 0.0, selB = 0.0, play = -1.0, downSec = 0.0;
     bool dragging = false;
     double xToSec (float x) const;
     float secToX (double s) const;
+};
+
+// Металлический футсвич педали
+class Footswitch : public juce::Button
+{
+public:
+    Footswitch() : juce::Button ({}) {}
+    void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
 class GuitarMatchEditor : public juce::AudioProcessorEditor,
@@ -46,38 +56,42 @@ private:
     GuitarMatchProcessor& proc;
     Theme::LookAndFeel laf;
 
-    // Guitar Rig
+    // голова усилителя: Guitar Rig
     juce::ComboBox rigBox;
     juce::TextButton scanBtn, openBtn;
     juce::Array<juce::PluginDescription> rigList;
     std::unique_ptr<FxWindow> rigWin;
 
-    // референс
+    // педаль «референс»
     WaveView refView;
-    juce::TextButton loadRefBtn, allBtn, previewBtn;
+    juce::TextButton loadRefBtn, allBtn;
+    Footswitch previewSw;
     juce::Label refInfo, hint;
 
-    // гитара
+    // педаль «гитара»
     WaveView diView;
-    juce::TextButton recBtn, loadDiBtn;
+    juce::TextButton loadDiBtn;
+    Footswitch recSw;
     juce::Label diInfo;
 
-    // подбор
-    juce::TextButton matchBtn, stopBtn, undoBtn;
-    juce::Label status, tuned;
+    // педаль «подбор»
+    juce::TextButton undoBtn;
+    Footswitch matchSw;
+    juce::Label tuned;
 
-    juce::Label footer;
+    juce::Label status, footer;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> rigCard, refCard, diCard, matchCard, barArea, meterArea;
+    juce::Rectangle<int> ampRect, panelRect, refPedal, diPedal, matchPedal, matchLcd, meterKnob;
     juce::String error;
     int lastRefSize = -1, lastDiSize = -1;
+    bool wasRecording = false;
 
     void refreshRigList();
     void openRig();
     void chooseFile (bool reference);
     void loadRef (const juce::File& f);
     void updateAll();
+    void toggleMatch();
     void timerCallback() override;
-    void styleLabel (juce::Label& l, float size, bool dimmed);
-    void sectionTitle (juce::Graphics& g, juce::Rectangle<int> card, const char* title);
+    void styleLabel (juce::Label& l, float size, juce::Colour c);
 };

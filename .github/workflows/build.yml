@@ -7,6 +7,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Core tests
         run: g++ -O2 -std=c++17 -I Source Tests/test_core.cpp Source/Core/*.cpp -o test_core && ./test_core
+  screenshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deps
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libfreetype6-dev libfontconfig1-dev xvfb
+      - name: Build
+        run: cmake -B bshot -DGM_SHOT=ON -DCMAKE_BUILD_TYPE=Release && cmake --build bshot --target GuitarMatchShot -j4
+      - name: Shot
+        run: xvfb-run -a "$(find bshot -type f -name GuitarMatchShot -perm -u+x | head -1)" "$PWD/shots"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuitarMatch-screenshots
+          path: shots/*.png
   build:
     runs-on: windows-latest
     steps:
