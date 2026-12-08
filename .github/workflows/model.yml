@@ -25,7 +25,7 @@ jobs:
         run: python tools/export_afx.py /tmp/st-ito w/afx-rep.ckpt w/config.yaml afx-rep.onnx
       - name: Publish to branch ci-model
         run: |
-          mkdir pub && cp afx-rep.onnx pub/ && cp /tmp/st-ito/LICENSE pub/AFX-REP-LICENSE.txt && cd pub
+          mkdir pub && split -b 90m -d afx-rep.onnx pub/afx-rep.onnx.part && cp /tmp/st-ito/LICENSE pub/AFX-REP-LICENSE.txt && cd pub && ls -la
           echo "AFx-Rep (Christian J. Steinmetz, st-ito, Apache-2.0), экспорт в ONNX int8 для Guitar Match" > README.txt
           git init -q -b ci-model && git add .
           git -c user.name=ci -c user.email=ci@local commit -qm "model ${GITHUB_SHA}"
