@@ -25,6 +25,9 @@ public:
     float startSimilarity() const { return startSim; }
     bool canUndo() const { return undoState.getSize() > 0; }
     void undo (FxSlot& slot);
+    // сравнение: переключить живой плагин между «было» и «стало»
+    void toggleAB (FxSlot& slot);
+    bool showingBefore() const { return abBefore; }
     juce::String status() const { return statusText; }
     juce::String notice() const { return noticeText; }   // сообщение о прошлом падении и т.п.
     juce::StringArray tunedNames() const { return names; }
@@ -56,7 +59,7 @@ private:
     juce::String pluginName;
     Phase phase = Phase::Sense;
     gm::Matcher matcher;
-    std::vector<float> target, senseClip, searchClip, baseFp, lastCand;
+    std::vector<float> target, senseClip, searchClip, baseFp, lastCand, initVals;
     double rate = 44100.0;
     juce::Array<int> candidates, params;
     std::vector<float> sens;
@@ -66,5 +69,6 @@ private:
     float bestSim = 0.0f, startSim = 0.0f;
     juce::String statusText, noticeText;
     juce::StringArray names;
-    juce::MemoryBlock undoState;
+    juce::MemoryBlock undoState, resultState;
+    bool abBefore = false;
 };

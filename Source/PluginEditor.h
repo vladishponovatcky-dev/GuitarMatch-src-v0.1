@@ -75,7 +75,7 @@ private:
     juce::Label diInfo;
 
     // педаль «подбор»
-    juce::TextButton undoBtn;
+    juce::TextButton undoBtn, abBtn;
     Footswitch matchSw;
     juce::Label tuned;
 

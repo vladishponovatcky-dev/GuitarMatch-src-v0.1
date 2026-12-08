@@ -287,7 +287,7 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     refView.emptyText = u ("Перетащи сюда трек (wav, mp3, flac)\nили нажми «Загрузить».\nПотом выдели кусок, где гитара звучит почти одна.");
     refView.onClickEmpty = [this] { chooseFile (true); };
     refView.onSelect = [this] (double a, double b) { proc.setSelection (a, b); };
-    for (auto* b : { &loadRefBtn, &allBtn, &loadDiBtn, &undoBtn }) addAndMakeVisible (b);
+    for (auto* b : { &loadRefBtn, &allBtn, &loadDiBtn, &undoBtn, &abBtn }) addAndMakeVisible (b);
     for (auto* f : { &previewSw, &recSw, &matchSw }) addAndMakeVisible (f);
     loadRefBtn.setButtonText (u ("ЗАГРУЗИТЬ"));
     loadRefBtn.onClick = [this] { chooseFile (true); };
@@ -321,8 +321,11 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     // ---- педаль «подбор» ----
     matchSw.setTooltip (u ("Подобрать звук усилителя под референс (ещё раз — стоп)"));
     matchSw.onClick = [this] { toggleMatch(); };
-    undoBtn.setButtonText (u ("ВЕРНУТЬ КАК БЫЛО"));
+    undoBtn.setButtonText (u ("ОТМЕНА"));
+    undoBtn.setTooltip (u ("Вернуть как было до подбора"));
     undoBtn.onClick = [this] { proc.match.undo (proc.rig); };
+    abBtn.setTooltip (u ("Сравнить: переключить звук до / после подбора"));
+    abBtn.onClick = [this] { proc.match.toggleAB (proc.rig); };
     styleLabel (tuned, 11.0f, juce::Colours::white.withAlpha (0.9f));
     tuned.setJustificationType (juce::Justification::centredTop);
 
@@ -516,6 +519,9 @@ void GuitarMatchEditor::updateAll()
     // подбор
     matchSw.setEnabled (rigOn && ! proc.isRecording());
     undoBtn.setVisible (! run && proc.match.canUndo());
+    abBtn.setVisible (! run && proc.match.canUndo());
+    abBtn.setButtonText (proc.match.showingBefore() ? u ("БЫЛО") : u ("СТАЛО"));
+    Theme::setStyle (abBtn, proc.match.showingBefore() ? "" : "primary");
     const auto names = proc.match.tunedNames();
     tuned.setText (names.isEmpty() ? proc.match.notice() : names.joinIntoString (", "), juce::dontSendNotification);
 
@@ -729,7 +735,8 @@ void GuitarMatchEditor::resized()
     {
         auto p = matchPedal;
         matchLcd = { p.getX() + 20, p.getY() + 26, p.getWidth() - 40, 100 };
-        undoBtn.setBounds (p.getCentreX() - 80, p.getY() + 136, 160, 26);
+        abBtn.setBounds (p.getX() + 16, p.getY() + 136, 86, 26);
+        undoBtn.setBounds (p.getRight() - 102, p.getY() + 136, 86, 26);
         tuned.setBounds (p.getX() + 14, p.getY() + 166, p.getWidth() - 28, 52);
         matchSw.setBounds (foot (p));
     }

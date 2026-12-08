@@ -6,7 +6,7 @@ namespace
 juce::String u (const char* s) { return juce::String::fromUTF8 (s); }
 constexpr int kBlock = 512;
 constexpr int kMaxCandidates = 320;
-constexpr int kMaxParams = 24;
+constexpr int kMaxParams = 12;
 constexpr int kBudget = 240;
 constexpr int kMaxPrograms = 300;
 constexpr double kSearchSec = 4.0, kSenseSec = 1.5;
@@ -185,6 +185,8 @@ bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, c
     if (baseFp.empty()) { worker.reset(); error = u ("Плагин молчит: проверь, что пресет пропускает звук"); return false; }
 
     undoState.reset();
+    resultState.reset();
+    abBefore = false;
     s.getState (undoState);
     sens.assign ((size_t) candidates.size(), 0.0f);
     senseIdx = 0;
@@ -232,11 +234,22 @@ void ToneMatch::cancel()
     if (onUpdate) onUpdate();
 }
 
+void ToneMatch::toggleAB (FxSlot& s)
+{
+    if (undoState.getSize() == 0 || resultState.getSize() == 0) return;
+    abBefore = ! abBefore;
+    s.setState (abBefore ? undoState : resultState);
+    statusText = abBefore ? u ("Сейчас звучит: БЫЛО (до подбора)") : u ("Сейчас звучит: СТАЛО (после подбора)");
+    if (onUpdate) onUpdate();
+}
+
 void ToneMatch::undo (FxSlot& s)
 {
     if (undoState.getSize() == 0) return;
     s.setState (undoState);
     undoState.reset();
+    resultState.reset();
+    abBefore = false;
     statusText = u ("Вернул как было");
     if (onUpdate) onUpdate();
 }
@@ -308,7 +321,11 @@ void ToneMatch::timerCallback()
             if (! render (*worker, searchClip, rate, o)) { crashed (changed.size() <= 3 ? changed : juce::StringArray()); return; }
             lastCand = c;
             const auto fp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
-            const float d = fp.empty() ? 1e3f : gm::toneDistance (target, fp);
+            float d = fp.empty() ? 1e3f : gm::toneDistance (target, fp);
+            // штраф за уход от исходных ручек: меняем только то, что реально приближает звук
+            float dev = 0.0f;
+            for (size_t k = 0; k < c.size(); ++k) dev += std::abs (c[k] - initVals[k]);
+            d += 0.25f * dev / (float) juce::jmax<size_t> (1, c.size());
             matcher.report (d);
             bestSim = gm::similarity (matcher.bestDist());
         }
@@ -384,6 +401,7 @@ void ToneMatch::finishSense()
         return;
     }
     lastCand.clear();
+    initVals = init;
     matcher.start (init, kBudget, (uint32_t) juce::Time::getMillisecondCounter());
     phase = Phase::Search;
 }
@@ -415,6 +433,9 @@ void ToneMatch::finish (bool ok, const juce::String& msg)
                    + (bestProg >= 0 ? u (". Пресет: ") + live->getProgramName (bestProg) : juce::String())
                    + u (". Подкручено ручек: ") + juce::String (params.size());
         log ("done " + juce::String (bestSim, 1) + "%");
+        resultState.reset();
+        live->getStateInformation (resultState);
+        abBefore = false;
     }
     else
     {

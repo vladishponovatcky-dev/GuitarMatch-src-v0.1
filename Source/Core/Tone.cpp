@@ -202,8 +202,10 @@ bool Matcher::next (std::vector<float>& c)
     if (k == 0) c = bestP; // как сейчас
     else if ((float) k < global * (float) budget)
     {
+        // обзор рядом с текущим звуком: ручки сдвигаются не дальше ±0.35 (без «случайных» крайностей)
         c = bestP;
-        for (size_t i = 0; i < P; ++i) if (u (rng) < 0.5f) c[i] = u (rng);
+        for (size_t i = 0; i < P; ++i)
+            if (u (rng) < 0.4f) c[i] = std::clamp (c[i] + (u (rng) - 0.5f) * 0.7f, 0.0f, 1.0f);
     }
     else
     {
