@@ -44,6 +44,7 @@ public:
     double selStart() const { return selA; }
     double selEnd() const { return selB; }
     const std::vector<float>& refPrint() const { return refFp; }
+    std::vector<float> refSelection() const;              // выделенный кусок (копия)
     int refGainClass() const { return refClass; }
     void setPreview (bool on);
     bool isPreviewing() const { return previewing.load(); }

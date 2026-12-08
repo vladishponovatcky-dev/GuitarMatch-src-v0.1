@@ -17,7 +17,10 @@ class ToneMatch : private juce::Timer
 public:
     ~ToneMatch() override;
 
-    bool start (FxSlot& slot, const std::vector<float>& guitar, double rate, const std::vector<float>& targetFp, juce::String& error);
+    // refSlice — выделенный кусок референса (для нейросети), targetFp — его старый отпечаток
+    bool start (FxSlot& slot, const std::vector<float>& guitar, double rate, const std::vector<float>& refSlice, double refRate,
+                const std::vector<float>& targetFp, juce::String& error);
+    bool usingNeural() const { return useEmb; }
     void cancel();
     bool isRunning() const { return worker != nullptr; }
     float progress() const;
@@ -37,7 +40,18 @@ public:
     static bool render (juce::AudioPluginInstance& inst, const std::vector<float>& x, double rate, std::vector<float>& out);
 
 private:
+    struct Feat { std::vector<float> fp, emb; bool valid = false; };
+    bool measure (const std::vector<float>& clip, Feat& f);      // рендер + признаки; false — плагин сбойнул
+    float dist (const Feat& a, const Feat& b) const;             // 0 — одинаково
+    float simOf (float d) const;                                 // в % для показа
+    void verifyOrRetry();
     enum class Phase { Programs, Sense, Search };
+    bool useEmb = false;
+    Feat targetF, baseF;
+    std::vector<float> valClip;
+    float valStartDist = 0.0f;
+    int attempt = 0;
+    static constexpr int kAttempts = 3;
     void timerCallback() override;
     void finishPrograms();
     void finishSense();
@@ -59,7 +73,7 @@ private:
     juce::String pluginName;
     Phase phase = Phase::Sense;
     gm::Matcher matcher;
-    std::vector<float> target, senseClip, searchClip, baseFp, lastCand, initVals;
+    std::vector<float> senseClip, searchClip, lastCand, initVals;
     double rate = 44100.0;
     juce::Array<int> candidates, params;
     std::vector<float> sens;

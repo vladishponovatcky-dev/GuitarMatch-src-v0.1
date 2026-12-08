@@ -153,6 +153,14 @@ void GuitarMatchProcessor::setSelection (double a, double b)
     analyseReference();
 }
 
+std::vector<float> GuitarMatchProcessor::refSelection() const
+{
+    if (ref.empty()) return {};
+    const int a = juce::jlimit (0, (int) ref.size(), (int) (selA * refSr));
+    const int b = juce::jlimit (a, (int) ref.size(), (int) (selB * refSr));
+    return std::vector<float> (ref.begin() + a, ref.begin() + b);
+}
+
 void GuitarMatchProcessor::analyseReference()
 {
     refFp.clear();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuitarMatch VERSION 0.3.0)
+project(GuitarMatch VERSION 0.4.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,8 +36,16 @@ target_sources(GuitarMatch PRIVATE
     Source/PluginEditor.cpp
     Source/FxHost.cpp
     Source/ToneMatch.cpp
+    Source/Embedder.cpp
     Source/Core/Tone.cpp)
 target_include_directories(GuitarMatch PRIVATE Source)
+
+# ONNX Runtime (нейросеть AFx-Rep): только заголовки, DLL грузится в рантайме (GuitarMatch_ort.dll рядом с плагином)
+set(GM_ORT_DIR "" CACHE PATH "Папка ONNX Runtime (include/)")
+if(GM_ORT_DIR)
+    target_include_directories(GuitarMatch PRIVATE ${GM_ORT_DIR}/include)
+    target_compile_definitions(GuitarMatch PRIVATE GM_ORT=1)
+endif()
 
 target_compile_definitions(GuitarMatch PUBLIC
     JUCE_WEB_BROWSER=0
@@ -61,7 +69,7 @@ option(GM_SHOT "Build screenshot tool" OFF)
 if(GM_SHOT)
     juce_add_console_app(GuitarMatchShot PRODUCT_NAME "GuitarMatchShot")
     target_sources(GuitarMatchShot PRIVATE Tests/shot.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp
-        Source/FxHost.cpp Source/ToneMatch.cpp Source/Core/Tone.cpp)
+        Source/FxHost.cpp Source/ToneMatch.cpp Source/Embedder.cpp Source/Core/Tone.cpp)
     target_include_directories(GuitarMatchShot PRIVATE Source)
     target_compile_definitions(GuitarMatchShot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="Guitar Match")

@@ -35,8 +35,24 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ci-model
+          path: model
+      - name: ONNX Runtime
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip -OutFile ort.zip
+          Expand-Archive ort.zip -DestinationPath .
+          Get-ChildItem model
+          # модель хранится частями (лимит GitHub 100 МБ на файл) — склеиваем
+          $parts = Get-ChildItem model -Filter "afx-rep.onnx.part*" | Sort-Object Name
+          $out = [System.IO.File]::Create("$PWD/model/afx-rep.onnx")
+          foreach ($p in $parts) { $b = [System.IO.File]::ReadAllBytes($p.FullName); $out.Write($b, 0, $b.Length) }
+          $out.Close()
+          (Get-Item model/afx-rep.onnx).Length
       - name: Configure
-        run: cmake -B build -A x64
+        run: cmake -B build -A x64 -DGM_ORT_DIR="${{ github.workspace }}/onnxruntime-win-x64-1.20.1"
       - name: Build
         run: cmake --build build --config Release --target GuitarMatch_VST3
       - name: Collect
@@ -44,6 +60,10 @@ jobs:
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item -Recurse "build/GuitarMatch_artefacts/Release/VST3/Guitar Match.vst3" dist/
+          Copy-Item "onnxruntime-win-x64-1.20.1/lib/onnxruntime.dll" "dist/Guitar Match.vst3/Contents/x86_64-win/GuitarMatch_ort.dll"
+          Copy-Item "onnxruntime-win-x64-1.20.1/LICENSE" "dist/Guitar Match.vst3/Contents/Resources/ONNXRUNTIME-LICENSE.txt"
+          Copy-Item "model/afx-rep.onnx" "dist/Guitar Match.vst3/Contents/Resources/"
+          Copy-Item "model/AFX-REP-LICENSE.txt" "dist/Guitar Match.vst3/Contents/Resources/"
           Copy-Item "Docs/*.md" dist/
       - uses: actions/upload-artifact@v4
         with:

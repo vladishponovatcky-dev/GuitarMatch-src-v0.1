@@ -1,5 +1,6 @@
 #include "ToneMatch.h"
 #include "SafeCall.h"
+#include "Embedder.h"
 
 namespace
 {
@@ -7,9 +8,11 @@ juce::String u (const char* s) { return juce::String::fromUTF8 (s); }
 constexpr int kBlock = 512;
 constexpr int kMaxCandidates = 320;
 constexpr int kMaxParams = 12;
-constexpr int kBudget = 240;
+constexpr int kBudget = 200;
 constexpr int kMaxPrograms = 300;
-constexpr double kSearchSec = 4.0, kSenseSec = 1.5;
+constexpr double kSearchSec = 5.0, kSenseSec = 2.0, kValSec = 5.0;
+constexpr float kEmbScale = 4.0f;      // 1 − cos ×4: тот же масштаб, что у старого отпечатка
+constexpr float kAcceptGain = 2.0f;    // результат принимается, если похожесть выросла хотя бы на 2%
 
 juce::String paramName (juce::AudioPluginInstance& inst, int i)
 {
@@ -142,33 +145,37 @@ static std::unique_ptr<juce::AudioPluginInstance> makeCopy (FxSlot& s, double sr
     return p;
 }
 
-// ---------------- запуск ----------------
-bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, const std::vector<float>& targetFp, juce::String& error)
+// ---------------- признаки и расстояние ----------------
+bool ToneMatch::measure (const std::vector<float>& clip, Feat& f)
 {
-    cancel();
-    noticeText.clear();
-    if (targetFp.size() != (size_t) gm::kFpSize) { error = u ("Сначала загрузи референс и выдели кусок с гитарой"); return false; }
-    if (guitar.size() < (size_t) (1.0 * sr)) { error = u ("Сначала запиши свою гитару (хотя бы 3–5 секунд)"); return false; }
-    pluginName = s.getDescription().name.isNotEmpty() ? s.getDescription().name : s.getName();
-    absorbPending();
-    worker = makeCopy (s, sr, error);
-    if (worker == nullptr) return false;
-    slot = &s;
-    rate = sr;
-    target = targetFp;
-    log ("start");
+    std::vector<float> o;
+    f = {};
+    if (! render (*worker, clip, rate, o)) return false;
+    f.fp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
+    if (useEmb && ! Embedder::get().embed (o.data(), (int) o.size(), rate, f.emb)) f.emb.clear();
+    f.valid = ! f.fp.empty() && (! useEmb || ! f.emb.empty());
+    return true;
+}
 
-    const int n = (int) guitar.size();
-    const int a = gm::densestStart (guitar.data(), n, sr, kSearchSec);
-    searchClip.assign (guitar.begin() + a, guitar.begin() + juce::jmin (n, a + (int) (kSearchSec * sr)));
-    const int b = gm::densestStart (searchClip.data(), (int) searchClip.size(), sr, kSenseSec);
-    senseClip.assign (searchClip.begin() + b, searchClip.begin() + juce::jmin ((int) searchClip.size(), b + (int) (kSenseSec * sr)));
+float ToneMatch::dist (const Feat& a, const Feat& b) const
+{
+    if (! a.valid || ! b.valid) return 1e3f;
+    if (useEmb) return kEmbScale * (1.0f - Embedder::cosine (a.emb, b.emb));
+    return gm::toneDistance (a.fp, b.fp);
+}
 
-    // кандидаты: только плавные ручки, не из исключений
-    const auto skip = loadSkip();
-    candidates.clear();
-    const auto& ps = worker->getParameters();
-    for (int i = 0; i < ps.size() && candidates.size() < kMaxCandidates; ++i)
+float ToneMatch::simOf (float d) const
+{
+    if (d >= 1e2f) return 0.0f;
+    if (useEmb) return juce::jlimit (0.0f, 100.0f, 100.0f * (1.0f - d / kEmbScale));
+    return gm::similarity (d);
+}
+
+static juce::Array<int> collectCandidates (juce::AudioPluginInstance& inst, const juce::StringArray& skip)
+{
+    juce::Array<int> out;
+    const auto& ps = inst.getParameters();
+    for (int i = 0; i < ps.size() && out.size() < kMaxCandidates; ++i)
     {
         auto* p = ps[i];
         if (! p->isAutomatable() || p->isMetaParameter() || p->isBoolean() || p->isDiscrete()) continue;
@@ -176,13 +183,62 @@ bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, c
         if (steps > 1 && steps < 64) continue;
         const auto nm = p->getName (64).trim();
         if (skip.contains (nm) || ! gm::usefulParamName (nm.toLowerCase().toStdString())) continue;
-        candidates.add (i);
+        out.add (i);
+    }
+    return out;
+}
+
+// ---------------- запуск ----------------
+bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, const std::vector<float>& refSlice, double refRate,
+                       const std::vector<float>& targetFp, juce::String& error)
+{
+    cancel();
+    noticeText.clear();
+    if (targetFp.size() != (size_t) gm::kFpSize) { error = u ("Сначала загрузи референс и выдели кусок с гитарой"); return false; }
+    if (guitar.size() < (size_t) (1.0 * sr)) { error = u ("Сначала запиши свою гитару (хотя бы 5–10 секунд)"); return false; }
+    pluginName = s.getDescription().name.isNotEmpty() ? s.getDescription().name : s.getName();
+    absorbPending();
+
+    // цель: нейросеть по выделенному куску (если есть), иначе старый отпечаток
+    targetF = {};
+    targetF.fp = targetFp;
+    useEmb = Embedder::get().available() && Embedder::get().embedLong (refSlice.data(), (int) refSlice.size(), refRate, targetF.emb);
+    targetF.valid = true;
+    if (! useEmb) noticeText = u ("Нейросеть не загрузилась (") + Embedder::get().error() + u ("), сравниваю простым анализом.");
+
+    worker = makeCopy (s, sr, error);
+    if (worker == nullptr) return false;
+    slot = &s;
+    rate = sr;
+    log (juce::String ("start, neural=") + (useEmb ? "yes" : "no"));
+
+    // куски твоей записи: для поиска, для «щупанья» ручек и отдельный — для самопроверки
+    const int n = (int) guitar.size();
+    const int a = gm::densestStart (guitar.data(), n, sr, kSearchSec);
+    const int aEnd = juce::jmin (n, a + (int) (kSearchSec * sr));
+    searchClip.assign (guitar.begin() + a, guitar.begin() + aEnd);
+    const int b = gm::densestStart (searchClip.data(), (int) searchClip.size(), sr, kSenseSec);
+    senseClip.assign (searchClip.begin() + b, searchClip.begin() + juce::jmin ((int) searchClip.size(), b + (int) (kSenseSec * sr)));
+    {
+        // проверка — на другом месте записи (другие ноты), если запись достаточно длинная
+        std::vector<float> rest (guitar.begin(), guitar.begin() + a);
+        rest.insert (rest.end(), guitar.begin() + aEnd, guitar.end());
+        if (rest.size() >= (size_t) (3.0 * sr))
+        {
+            const int v = gm::densestStart (rest.data(), (int) rest.size(), sr, kValSec);
+            valClip.assign (rest.begin() + v, rest.begin() + juce::jmin ((int) rest.size(), v + (int) (kValSec * sr)));
+        }
+        else valClip = searchClip;
     }
 
-    std::vector<float> o;
-    if (! render (*worker, senseClip, rate, o)) { crashed ({}); error = statusText; return false; }
-    baseFp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
-    if (baseFp.empty()) { worker.reset(); error = u ("Плагин молчит: проверь, что пресет пропускает звук"); return false; }
+    const auto skip = loadSkip();
+    candidates = collectCandidates (*worker, skip);
+
+    Feat f;
+    if (! measure (valClip, f)) { crashed ({}); error = statusText; return false; }
+    valStartDist = dist (targetF, f);
+    if (! measure (senseClip, baseF)) { crashed ({}); error = statusText; return false; }
+    if (! baseF.valid) { worker.reset(); error = u ("Плагин молчит: проверь, что пресет пропускает звук"); return false; }
 
     undoState.reset();
     resultState.reset();
@@ -191,14 +247,14 @@ bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, c
     sens.assign ((size_t) candidates.size(), 0.0f);
     senseIdx = 0;
     bestSim = 0.0f;
+    attempt = 0;
     names.clear();
 
-    // пресеты плагина (если он их отдаёт хосту): сначала ищем самый похожий
     numProgs = worker->getNumPrograms();
     startProg = worker->getCurrentProgram();
     bestProg = -1;
-    bestProgDist = gm::toneDistance (target, baseFp);
-    startSim = gm::similarity (bestProgDist);   // как звучит сейчас
+    bestProgDist = dist (targetF, baseF);
+    startSim = simOf (valStartDist);   // как звучит сейчас
     progIdx = 0;
     if (numProgs >= 2 && numProgs <= kMaxPrograms && ! skip.contains ("#program"))
     {
@@ -220,8 +276,9 @@ float ToneMatch::progress() const
 {
     if (worker == nullptr) return 1.0f;
     if (phase == Phase::Programs) return 0.1f * (float) progIdx / (float) juce::jmax (1, numProgs);
-    if (phase == Phase::Sense) return 0.1f + 0.25f * (float) senseIdx / (float) juce::jmax (1, candidates.size());
-    return 0.35f + 0.65f * matcher.progress();
+    if (phase == Phase::Sense) return 0.1f + 0.2f * (float) senseIdx / (float) juce::jmax (1, candidates.size());
+    const float per = 0.7f / (float) kAttempts;
+    return 0.3f + per * ((float) attempt + matcher.progress());
 }
 
 void ToneMatch::cancel()
@@ -275,7 +332,7 @@ void ToneMatch::timerCallback()
     if (worker == nullptr) { stopTimer(); return; }
     const auto t0 = juce::Time::getMillisecondCounterHiRes();
     auto& ps = worker->getParameters();
-    std::vector<float> o;
+    Feat f;
     do
     {
         if (phase == Phase::Programs)
@@ -283,9 +340,8 @@ void ToneMatch::timerCallback()
             if (progIdx >= numProgs) { finishPrograms(); if (worker == nullptr) return; continue; }
             markPending ({ "#program" });
             const int pi = progIdx++;
-            if (! safe::setProgram (worker.get(), pi) || ! render (*worker, senseClip, rate, o)) { crashed ({}); return; }
-            const auto fp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
-            const float d = fp.empty() ? 1e3f : gm::toneDistance (target, fp);
+            if (! safe::setProgram (worker.get(), pi) || ! measure (senseClip, f)) { crashed ({}); return; }
+            const float d = dist (targetF, f);
             if (d < bestProgDist) { bestProgDist = d; bestProg = pi; }
             clearPending();
         }
@@ -299,9 +355,8 @@ void ToneMatch::timerCallback()
             markPending ({ nm });
             for (float v : { 0.15f, 0.85f })
             {
-                if (! safe::setValue (p, v) || ! render (*worker, senseClip, rate, o)) { crashed ({ nm }); return; }
-                const auto fp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
-                best = juce::jmax (best, fp.empty() ? 1.0f : gm::toneDistance (baseFp, fp));
+                if (! safe::setValue (p, v) || ! measure (senseClip, f)) { crashed ({ nm }); return; }
+                best = juce::jmax (best, f.valid ? dist (baseF, f) : 1.0f);
             }
             if (! safe::setValue (p, v0)) { crashed ({ nm }); return; }
             clearPending();
@@ -310,24 +365,22 @@ void ToneMatch::timerCallback()
         else
         {
             std::vector<float> c;
-            if (! matcher.next (c)) { finish (true); return; }
-            // какие ручки меняются (для отметки на случай падения)
+            if (! matcher.next (c)) { verifyOrRetry(); return; }
             juce::StringArray changed;
             for (int k = 0; k < params.size(); ++k)
                 if (lastCand.size() != c.size() || std::abs (lastCand[(size_t) k] - c[(size_t) k]) > 1e-4f) changed.add (names[k]);
             if (changed.size() <= 3) markPending (changed); else clearPending();
             for (int k = 0; k < params.size(); ++k)
                 if (! safe::setValue (ps[params[k]], c[(size_t) k])) { crashed (changed.size() <= 3 ? changed : juce::StringArray()); return; }
-            if (! render (*worker, searchClip, rate, o)) { crashed (changed.size() <= 3 ? changed : juce::StringArray()); return; }
+            if (! measure (searchClip, f)) { crashed (changed.size() <= 3 ? changed : juce::StringArray()); return; }
             lastCand = c;
-            const auto fp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
-            float d = fp.empty() ? 1e3f : gm::toneDistance (target, fp);
+            float d = dist (targetF, f);
             // штраф за уход от исходных ручек: меняем только то, что реально приближает звук
             float dev = 0.0f;
             for (size_t k = 0; k < c.size(); ++k) dev += std::abs (c[k] - initVals[k]);
             d += 0.25f * dev / (float) juce::jmax<size_t> (1, c.size());
             matcher.report (d);
-            bestSim = gm::similarity (matcher.bestDist());
+            bestSim = simOf (matcher.bestDist());
         }
     }
     while (juce::Time::getMillisecondCounterHiRes() - t0 < 30.0);
@@ -335,45 +388,26 @@ void ToneMatch::timerCallback()
     const int pct = juce::roundToInt (progress() * 100.0f);
     statusText = phase == Phase::Programs ? u ("Перебираю пресеты плагина: ") + juce::String (pct) + "%"
                : phase == Phase::Sense    ? u ("Изучаю ручки: ") + juce::String (pct) + "%"
-                                          : u ("Подбираю звук: ") + juce::String (pct) + u ("% · похожесть ") + juce::String (juce::roundToInt (bestSim)) + "%";
+                                          : u ("Подбираю звук (попытка ") + juce::String (attempt + 1) + u ("): ") + juce::String (pct)
+                                              + u ("% · похожесть ") + juce::String (juce::roundToInt (bestSim)) + "%";
     if (onUpdate) onUpdate();
 }
 
 void ToneMatch::finishPrograms()
 {
-    // ставим лучший пресет (или возвращаем исходный) и пересчитываем базу
     const int prog = bestProg >= 0 ? bestProg : startProg;
     markPending ({ "#program" });
-    std::vector<float> o;
-    if (! safe::setProgram (worker.get(), juce::jmax (0, prog)) || ! render (*worker, senseClip, rate, o)) { crashed ({}); return; }
+    if (! safe::setProgram (worker.get(), juce::jmax (0, prog))) { crashed ({}); return; }
+    if (bestProg < 0 && undoState.getSize() > 0)   // исходный пресет мог быть «несохранённым»
+        worker->setStateInformation (undoState.getData(), (int) undoState.getSize());
+    if (! measure (senseClip, baseF)) { crashed ({}); return; }
     clearPending();
-    if (bestProg < 0)
-    {
-        // исходный пресет мог быть «несохранённым»: восстановим состояние целиком
-        if (undoState.getSize() > 0) worker->setStateInformation (undoState.getData(), (int) undoState.getSize());
-        if (! render (*worker, senseClip, rate, o)) { crashed ({}); return; }
-    }
-    baseFp = gm::toneFingerprint (o.data(), (int) o.size(), rate);
     log ("programs: " + juce::String (numProgs) + ", best " + juce::String (bestProg)
          + (bestProg >= 0 ? " (" + worker->getProgramName (bestProg) + ")" : juce::String()));
-
-    // ручки после смены пресета могли поменяться — заново собираем кандидатов
-    const auto skip = loadSkip();
-    candidates.clear();
-    const auto& ps = worker->getParameters();
-    for (int i = 0; i < ps.size() && candidates.size() < kMaxCandidates; ++i)
-    {
-        auto* p = ps[i];
-        if (! p->isAutomatable() || p->isMetaParameter() || p->isBoolean() || p->isDiscrete()) continue;
-        const int steps = p->getNumSteps();
-        if (steps > 1 && steps < 64) continue;
-        const auto nm = p->getName (64).trim();
-        if (skip.contains (nm) || ! gm::usefulParamName (nm.toLowerCase().toStdString())) continue;
-        candidates.add (i);
-    }
+    candidates = collectCandidates (*worker, loadSkip());
     sens.assign ((size_t) candidates.size(), 0.0f);
     senseIdx = 0;
-    if (baseFp.empty() || candidates.isEmpty()) { finish (bestProg >= 0, u ("Не нашёл плавных ручек для подбора")); return; }
+    if (! baseF.valid || candidates.isEmpty()) { verifyOrRetry(); return; }
     phase = Phase::Sense;
 }
 
@@ -395,15 +429,50 @@ void ToneMatch::finishSense()
         init.push_back (ps[o.second]->getValue());
     }
     log ("knobs: " + names.joinIntoString (", "));
-    if (params.isEmpty())
-    {
-        finish (bestProg >= 0, u ("Ни одна ручка не меняет звук. Загрузи в плагине пресет с усилителем и эффектами"));
-        return;
-    }
+    if (params.isEmpty()) { verifyOrRetry(); return; }
     lastCand.clear();
     initVals = init;
+    attempt = 0;
     matcher.start (init, kBudget, (uint32_t) juce::Time::getMillisecondCounter());
     phase = Phase::Search;
+}
+
+// Самопроверка: лучший вариант прогоняется на ДРУГОМ куске твоей записи и сравнивается с исходным звуком.
+// Принимается, только если похожесть выросла хотя бы на kAcceptGain. Иначе — новая попытка с другого старта.
+void ToneMatch::verifyOrRetry()
+{
+    stopTimer();
+    auto& ps = worker->getParameters();
+    const auto& b = matcher.best();
+    const bool haveKnobs = params.size() > 0 && b.size() == (size_t) params.size();
+    if (haveKnobs)
+        for (int k = 0; k < params.size(); ++k)
+            if (! safe::setValue (ps[params[k]], b[(size_t) k])) { crashed ({ names[k] }); return; }
+    Feat f;
+    if (! measure (valClip, f)) { crashed ({}); return; }
+    const float sNew = simOf (dist (targetF, f)), sOld = simOf (valStartDist);
+    log ("verify attempt " + juce::String (attempt + 1) + ": " + juce::String (sOld, 1) + " -> " + juce::String (sNew, 1));
+    if (sNew >= sOld + kAcceptGain)
+    {
+        bestSim = sNew;
+        finish (true);
+        return;
+    }
+    if (haveKnobs && attempt + 1 < kAttempts)
+    {
+        // новая попытка: с исходных ручек, другой случайный путь, шире обзор
+        ++attempt;
+        for (int k = 0; k < params.size(); ++k) safe::setValue (ps[params[k]], initVals[(size_t) k]);
+        lastCand.clear();
+        matcher.start (initVals, kBudget, (uint32_t) juce::Time::getMillisecondCounter() + (uint32_t) attempt * 7919u,
+                       0.35f + 0.15f * (float) attempt);
+        phase = Phase::Search;
+        startTimer (1);
+        return;
+    }
+    finish (false, u ("Проверил себя ") + juce::String (attempt + 1) + u (" раз(а): лучше исходного звука (")
+                   + juce::String (juce::roundToInt (sOld)) + u ("%) не получилось, оставил как было. Попробуй другой усилитель или пресет, ")
+                   + u ("или выдели другой кусок референса."));
 }
 
 void ToneMatch::finish (bool ok, const juce::String& msg)
@@ -426,12 +495,10 @@ void ToneMatch::finish (bool ok, const juce::String& msg)
                     p->setValueNotifyingHost (b[(size_t) k]);
                     p->endChangeGesture();
                 }
-        if (b.size() == (size_t) params.size() && params.size() > 0) bestSim = gm::similarity (matcher.bestDist());
-        else bestSim = gm::similarity (bestProgDist);
-        statusText = u ("Готово: похожесть ") + juce::String (juce::roundToInt (startSim)) + u ("% → ")
+        statusText = u ("Готово и проверено: похожесть ") + juce::String (juce::roundToInt (startSim)) + u ("% → ")
                    + juce::String (juce::roundToInt (bestSim)) + "%"
                    + (bestProg >= 0 ? u (". Пресет: ") + live->getProgramName (bestProg) : juce::String())
-                   + u (". Подкручено ручек: ") + juce::String (params.size());
+                   + u (". Ручек: ") + juce::String (params.size()) + (useEmb ? u (" (нейросеть)") : juce::String());
         log ("done " + juce::String (bestSim, 1) + "%");
         resultState.reset();
         live->getStateInformation (resultState);
@@ -441,6 +508,7 @@ void ToneMatch::finish (bool ok, const juce::String& msg)
     {
         statusText = msg;
         undoState.reset();
+        bestSim = 0.0f;
     }
     worker.reset();
     if (onUpdate) onUpdate();

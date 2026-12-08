@@ -372,7 +372,7 @@ void GuitarMatchEditor::toggleMatch()
     if (proc.isRecording()) { proc.stopRecording(); wasRecording = false; }
     juce::String err;
     error.clear();
-    if (! proc.match.start (proc.rig, proc.guitarAudio(), proc.guitarRate(), proc.refPrint(), err)) error = err;
+    if (! proc.match.start (proc.rig, proc.guitarAudio(), proc.guitarRate(), proc.refSelection(), proc.refRate(), proc.refPrint(), err)) error = err;
     updateAll();
 }
 
@@ -558,7 +558,7 @@ void GuitarMatchEditor::paint (juce::Graphics& g)
     g.drawText ("GUITAR MATCH", 28, 14, 260, 24, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (Theme::fontMed (11.0f));
-    g.drawText ("v0.3", 192, 14, 60, 24, juce::Justification::centredLeft);
+    g.drawText ("v0.4", 192, 14, 60, 24, juce::Justification::centredLeft);
 
     // ---- голова усилителя ----
     {
@@ -674,6 +674,7 @@ void GuitarMatchEditor::paint (juce::Graphics& g)
         g.drawText (sim > 0.0f ? juce::String (juce::roundToInt (sim)) + "%" : juce::String ("--"), l.withHeight (l.getHeight() * 0.62f), juce::Justification::centred);
         g.setFont (Theme::spaced (9.0f));
         juce::String sub = run ? (proc.match.progress() < 0.3f ? u ("ИЗУЧАЮ РУЧКИ") : u ("ПОДБИРАЮ"))
+                                   + (proc.match.usingNeural() ? u (" · НЕЙРОСЕТЬ") : juce::String())
                                : (proc.match.canUndo() ? u ("БЫЛО ") + juce::String (juce::roundToInt (proc.match.startSimilarity())) + "%" : u ("ПОХОЖЕСТЬ"));
         g.drawText (sub, l.withTrimmedTop (l.getHeight() * 0.56f).withHeight (14.0f), juce::Justification::centred);
         auto bar = l.reduced (14.0f, 0.0f).withTrimmedTop (l.getHeight() - 18.0f).withHeight (6.0f);
