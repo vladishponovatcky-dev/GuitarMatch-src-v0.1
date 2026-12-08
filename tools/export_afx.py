@@ -37,11 +37,29 @@ torch.onnx.export(w, (x,), out + ".fp32.onnx", input_names=["audio"], output_nam
                   dynamic_axes={"audio": {2: "T"}}, opset_version=17, dynamo=False)
 
 from onnxruntime.quantization import quantize_dynamic, QuantType
-quantize_dynamic(out + ".fp32.onnx", out, weight_type=QuantType.QInt8)
+quantize_dynamic(out + ".fp32.onnx", out, weight_type=QuantType.QInt8, per_channel=True)
 
+# проверка: насколько int8 совпадает с fp32 и сохраняет ли «расстояния» между разными звуками
 import onnxruntime as ort
+sr = 48000
+t = np.arange(sr * 5) / sr
+def guitar(drive, tone):
+    f = [82.4, 110.0, 146.8, 98.0]
+    x = np.zeros_like(t)
+    for k in range(10):
+        m = (t >= k * 0.5) & (t < k * 0.5 + 0.5)
+        tn = t[m] - k * 0.5
+        s = sum(np.sin(2 * np.pi * f[k % 4] * h * t[m]) / h for h in range(1, 10)) * np.exp(-tn * 4)
+        x[m] = s
+    x = np.tanh(x * drive)
+    y = np.zeros_like(x); a = 1 - np.exp(-2 * np.pi * tone / sr); acc = 0.0
+    for i in range(len(x)):
+        acc += a * (x[i] - acc); y[i] = acc
+    return y.astype(np.float32)[None, None, :] * 0.5
+sigs = [guitar(1, 6000), guitar(20, 6000), guitar(20, 1500), guitar(3, 3000)]
 for path in (out + ".fp32.onnx", out):
     s = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-    t = time.time(); y = s.run(None, {"audio": x.numpy()})[0]; dt = time.time() - t
-    y2 = s.run(None, {"audio": (x.numpy()[:, :, :200000])})[0]
-    print(path, "cos to torch:", float((y * ref).sum()), "time %.2fs" % dt, "shape", y.shape, y2.shape)
+    tt = time.time(); y = s.run(None, {"audio": x.numpy()})[0]; dt = time.time() - tt
+    E = [s.run(None, {"audio": g})[0][0] for g in sigs]
+    D = [[round(float(1 - (a * b).sum()), 3) for b in E] for a in E]
+    print(path, "cos to torch:", float((y * ref).sum()), "time %.2fs" % dt, "dist matrix:", D)
