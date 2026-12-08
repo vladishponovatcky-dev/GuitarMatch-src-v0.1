@@ -31,6 +31,8 @@ jobs:
           path: shots/*.png
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -47,3 +49,14 @@ jobs:
         with:
           name: GuitarMatch-VST3
           path: dist/
+      - name: Publish zip to branch ci-builds
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath GuitarMatch-VST3.zip
+          New-Item -ItemType Directory pub | Out-Null
+          Move-Item GuitarMatch-VST3.zip pub/
+          cd pub
+          git init -q -b ci-builds
+          git add .
+          git -c user.name=ci -c user.email=ci@local commit -qm "build $env:GITHUB_SHA"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/$env:GITHUB_REPOSITORY.git" ci-builds
