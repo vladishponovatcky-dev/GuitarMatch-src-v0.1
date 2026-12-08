@@ -72,7 +72,10 @@ jobs:
       - name: Publish zip to branch ci-builds
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/* -DestinationPath GuitarMatch-VST3.zip
+          # без модели (лимит GitHub 100 МБ); модель лежит в ветке ci-model частями
+          Copy-Item -Recurse dist small
+          Remove-Item "small/Guitar Match.vst3/Contents/Resources/afx-rep.onnx"
+          Compress-Archive -Path small/* -DestinationPath GuitarMatch-VST3.zip
           New-Item -ItemType Directory pub | Out-Null
           Move-Item GuitarMatch-VST3.zip pub/
           cd pub
