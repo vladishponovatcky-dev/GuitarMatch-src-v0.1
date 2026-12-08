@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GuitarMatch VERSION 0.4.0)
+project(GuitarMatch VERSION 0.5.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,24 @@ else()
     FetchContent_Declare(juce
         URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.10.zip)
     FetchContent_MakeAvailable(juce)
+endif()
+
+# Eigen (только заголовки) для Demucs; SOURCE_SUBDIR-заглушка: CMake Eigen не подключаем
+include(FetchContent)
+FetchContent_Declare(eigen
+    URL https://gitlab.com/libeigen/eigen/-/archive/dd8c71e62852b2fe429edb6682ac91fd1c578a26/eigen-dd8c71e62852b2fe429edb6682ac91fd1c578a26.tar.gz
+    SOURCE_SUBDIR no_cmake_here)
+FetchContent_MakeAvailable(eigen)
+
+# Demucs (demucs.cpp, MIT): выделение гитары из трека
+file(GLOB GM_DEMUCS ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/demucs/*.cpp)
+add_library(gm_demucs STATIC ${GM_DEMUCS})
+target_include_directories(gm_demucs PUBLIC ThirdParty/demucs ${eigen_SOURCE_DIR})
+set_target_properties(gm_demucs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(gm_demucs PRIVATE /bigobj /utf-8 /W0 /O2 /fp:fast)
+else()
+    target_compile_options(gm_demucs PRIVATE -w -O3)
 endif()
 
 juce_add_plugin(GuitarMatch
@@ -37,8 +55,10 @@ target_sources(GuitarMatch PRIVATE
     Source/FxHost.cpp
     Source/ToneMatch.cpp
     Source/Embedder.cpp
+    Source/Separator.cpp
     Source/Core/Tone.cpp)
 target_include_directories(GuitarMatch PRIVATE Source)
+target_link_libraries(GuitarMatch PRIVATE gm_demucs)
 
 # ONNX Runtime (нейросеть AFx-Rep): только заголовки, DLL грузится в рантайме (GuitarMatch_ort.dll рядом с плагином)
 set(GM_ORT_DIR "" CACHE PATH "Папка ONNX Runtime (include/)")
@@ -57,7 +77,7 @@ target_compile_definitions(GuitarMatch PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 if(MSVC)
-    target_compile_options(GuitarMatch PRIVATE /utf-8)
+    target_compile_options(GuitarMatch PRIVATE /utf-8 /bigobj)
 endif()
 
 target_link_libraries(GuitarMatch
@@ -69,8 +89,9 @@ option(GM_SHOT "Build screenshot tool" OFF)
 if(GM_SHOT)
     juce_add_console_app(GuitarMatchShot PRODUCT_NAME "GuitarMatchShot")
     target_sources(GuitarMatchShot PRIVATE Tests/shot.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp
-        Source/FxHost.cpp Source/ToneMatch.cpp Source/Embedder.cpp Source/Core/Tone.cpp)
+        Source/FxHost.cpp Source/ToneMatch.cpp Source/Embedder.cpp Source/Separator.cpp Source/Core/Tone.cpp)
     target_include_directories(GuitarMatchShot PRIVATE Source)
+    target_link_libraries(GuitarMatchShot PRIVATE gm_demucs)
     target_compile_definitions(GuitarMatchShot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="Guitar Match")
     target_link_libraries(GuitarMatchShot PRIVATE GuitarMatchData juce::juce_audio_utils juce::juce_audio_formats

@@ -248,6 +248,9 @@ bool ToneMatch::start (FxSlot& s, const std::vector<float>& guitar, double sr, c
     senseIdx = 0;
     bestSim = 0.0f;
     attempt = 0;
+    acceptedSim = -1.0f;
+    acceptedVals.clear();
+    finalVals.clear();
     names.clear();
 
     numProgs = worker->getNumPrograms();
@@ -380,7 +383,7 @@ void ToneMatch::timerCallback()
             for (size_t k = 0; k < c.size(); ++k) dev += std::abs (c[k] - initVals[k]);
             d += 0.25f * dev / (float) juce::jmax<size_t> (1, c.size());
             matcher.report (d);
-            bestSim = simOf (matcher.bestDist());
+            bestSim = juce::jmax (acceptedSim, simOf (matcher.bestDist()));
         }
     }
     while (juce::Time::getMillisecondCounterHiRes() - t0 < 30.0);
@@ -388,7 +391,8 @@ void ToneMatch::timerCallback()
     const int pct = juce::roundToInt (progress() * 100.0f);
     statusText = phase == Phase::Programs ? u ("Перебираю пресеты плагина: ") + juce::String (pct) + "%"
                : phase == Phase::Sense    ? u ("Изучаю ручки: ") + juce::String (pct) + "%"
-                                          : u ("Подбираю звук (попытка ") + juce::String (attempt + 1) + u ("): ") + juce::String (pct)
+                                          : u ("Подбираю звук (попытка ") + juce::String (attempt + 1) + u (" из ") + juce::String (kAttempts)
+                                              + u (", цель ") + juce::String (juce::roundToInt (target)) + u ("%): ") + juce::String (pct)
                                               + u ("% · похожесть ") + juce::String (juce::roundToInt (bestSim)) + "%";
     if (onUpdate) onUpdate();
 }
@@ -438,12 +442,13 @@ void ToneMatch::finishSense()
 }
 
 // Самопроверка: лучший вариант прогоняется на ДРУГОМ куске твоей записи и сравнивается с исходным звуком.
-// Принимается, только если похожесть выросла хотя бы на kAcceptGain. Иначе — новая попытка с другого старта.
+// Засчитывается, только если похожесть выросла хотя бы на kAcceptGain. Попытки идут, пока не достигнута цель:
+// каждая следующая уточняет лучший засчитанный вариант (или начинает заново с исходных ручек).
 void ToneMatch::verifyOrRetry()
 {
     stopTimer();
     auto& ps = worker->getParameters();
-    const auto& b = matcher.best();
+    const auto b = matcher.best();
     const bool haveKnobs = params.size() > 0 && b.size() == (size_t) params.size();
     if (haveKnobs)
         for (int k = 0; k < params.size(); ++k)
@@ -451,23 +456,34 @@ void ToneMatch::verifyOrRetry()
     Feat f;
     if (! measure (valClip, f)) { crashed ({}); return; }
     const float sNew = simOf (dist (targetF, f)), sOld = simOf (valStartDist);
-    log ("verify attempt " + juce::String (attempt + 1) + ": " + juce::String (sOld, 1) + " -> " + juce::String (sNew, 1));
-    if (sNew >= sOld + kAcceptGain)
+    log ("verify attempt " + juce::String (attempt + 1) + ": " + juce::String (sOld, 1) + " -> " + juce::String (sNew, 1)
+         + " (target " + juce::String (target, 0) + ")");
+    if (sNew >= sOld + kAcceptGain && sNew > acceptedSim)
     {
-        bestSim = sNew;
-        finish (true);
-        return;
+        acceptedSim = sNew;
+        acceptedVals = haveKnobs ? b : std::vector<float>();
     }
-    if (haveKnobs && attempt + 1 < kAttempts)
+    const bool reached = acceptedSim >= target;
+    if (! reached && haveKnobs && attempt + 1 < kAttempts)
     {
-        // новая попытка: с исходных ручек, другой случайный путь, шире обзор
         ++attempt;
-        for (int k = 0; k < params.size(); ++k) safe::setValue (ps[params[k]], initVals[(size_t) k]);
+        const bool refine = ! acceptedVals.empty() && (attempt % 3 != 0);   // каждая 3-я — с чистого листа
+        const auto& from = refine ? acceptedVals : initVals;
+        for (int k = 0; k < params.size(); ++k) safe::setValue (ps[params[k]], from[(size_t) k]);
         lastCand.clear();
-        matcher.start (initVals, kBudget, (uint32_t) juce::Time::getMillisecondCounter() + (uint32_t) attempt * 7919u,
-                       0.35f + 0.15f * (float) attempt);
+        matcher.start (from, kBudget, (uint32_t) juce::Time::getMillisecondCounter() + (uint32_t) attempt * 7919u,
+                       refine ? 0.2f : 0.35f + 0.1f * (float) attempt);
         phase = Phase::Search;
         startTimer (1);
+        return;
+    }
+    if (acceptedSim >= 0.0f)
+    {
+        bestSim = acceptedSim;
+        finalVals = acceptedVals;
+        finish (true, reached ? juce::String()
+                              : u (" Цель ") + juce::String (juce::roundToInt (target)) + u ("% не достигнута, это лучшее из ")
+                                  + juce::String (attempt + 1) + u (" попыток."));
         return;
     }
     finish (false, u ("Проверил себя ") + juce::String (attempt + 1) + u (" раз(а): лучше исходного звука (")
@@ -485,7 +501,7 @@ void ToneMatch::finish (bool ok, const juce::String& msg)
         // применяем к живому плагину так, чтобы его окно показало новые положения ручек
         if (bestProg >= 0) live->setCurrentProgram (bestProg);
         auto& lp = live->getParameters();
-        const auto& b = matcher.best();
+        const auto& b = finalVals;
         if (b.size() == (size_t) params.size())
             for (int k = 0; k < params.size(); ++k)
                 if (params[k] < lp.size())
@@ -498,7 +514,7 @@ void ToneMatch::finish (bool ok, const juce::String& msg)
         statusText = u ("Готово и проверено: похожесть ") + juce::String (juce::roundToInt (startSim)) + u ("% → ")
                    + juce::String (juce::roundToInt (bestSim)) + "%"
                    + (bestProg >= 0 ? u (". Пресет: ") + live->getProgramName (bestProg) : juce::String())
-                   + u (". Ручек: ") + juce::String (params.size()) + (useEmb ? u (" (нейросеть)") : juce::String());
+                   + u (". Ручек: ") + juce::String (params.size()) + (useEmb ? u (" (нейросеть)") : juce::String()) + msg;
         log ("done " + juce::String (bestSim, 1) + "%");
         resultState.reset();
         live->getStateInformation (resultState);

@@ -51,6 +51,11 @@ jobs:
           foreach ($p in $parts) { $b = [System.IO.File]::ReadAllBytes($p.FullName); $out.Write($b, 0, $b.Length) }
           $out.Close()
           (Get-Item model/afx-rep.onnx).Length
+      - name: Demucs model (htdemucs_6s, ggml f16, ~55 MB)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-6s-f16.bin -OutFile model/ggml-model-htdemucs-6s-f16.bin
+          (Get-Item model/ggml-model-htdemucs-6s-f16.bin).Length
       - name: Configure
         run: cmake -B build -A x64 -DGM_ORT_DIR="${{ github.workspace }}/onnxruntime-win-x64-1.20.1"
       - name: Build
@@ -64,6 +69,8 @@ jobs:
           Copy-Item "onnxruntime-win-x64-1.20.1/LICENSE" "dist/Guitar Match.vst3/Contents/Resources/ONNXRUNTIME-LICENSE.txt"
           Copy-Item "model/afx-rep.onnx" "dist/Guitar Match.vst3/Contents/Resources/"
           Copy-Item "model/AFX-REP-LICENSE.txt" "dist/Guitar Match.vst3/Contents/Resources/"
+          Copy-Item "model/ggml-model-htdemucs-6s-f16.bin" "dist/Guitar Match.vst3/Contents/Resources/"
+          Copy-Item "ThirdParty/demucs/LICENSE" "dist/Guitar Match.vst3/Contents/Resources/DEMUCS-CPP-LICENSE.txt"
           Copy-Item "Docs/*.md" dist/
       - uses: actions/upload-artifact@v4
         with:
@@ -72,7 +79,7 @@ jobs:
       - name: Publish zip to branch ci-builds
         shell: pwsh
         run: |
-          # без модели (лимит GitHub 100 МБ); модель лежит в ветке ci-model частями
+          # без модели AFx-Rep (лимит GitHub 100 МБ), Demucs (55 МБ) остаётся; модель лежит в ветке ci-model частями
           Copy-Item -Recurse dist small
           Remove-Item "small/Guitar Match.vst3/Contents/Resources/afx-rep.onnx"
           Compress-Archive -Path small/* -DestinationPath GuitarMatch-VST3.zip

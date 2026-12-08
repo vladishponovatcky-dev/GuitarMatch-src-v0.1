@@ -21,6 +21,9 @@ public:
     bool start (FxSlot& slot, const std::vector<float>& guitar, double rate, const std::vector<float>& refSlice, double refRate,
                 const std::vector<float>& targetFp, juce::String& error);
     bool usingNeural() const { return useEmb; }
+    // цель похожести (%): подбор идёт попытками, пока не дойдёт до цели или не кончатся попытки
+    void setTarget (float pct) { target = juce::jlimit (50.0f, 99.0f, pct); }
+    float getTarget() const { return target; }
     void cancel();
     bool isRunning() const { return worker != nullptr; }
     float progress() const;
@@ -51,7 +54,10 @@ private:
     std::vector<float> valClip;
     float valStartDist = 0.0f;
     int attempt = 0;
-    static constexpr int kAttempts = 3;
+    static constexpr int kAttempts = 6;
+    float target = 85.0f;
+    std::vector<float> acceptedVals, finalVals;   // лучший проверенный вариант
+    float acceptedSim = -1.0f;
     void timerCallback() override;
     void finishPrograms();
     void finishSense();

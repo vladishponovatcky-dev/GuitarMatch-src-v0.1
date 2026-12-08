@@ -287,7 +287,10 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     refView.emptyText = u ("Перетащи сюда трек (wav, mp3, flac)\nили нажми «Загрузить».\nПотом выдели кусок, где гитара звучит почти одна.");
     refView.onClickEmpty = [this] { chooseFile (true); };
     refView.onSelect = [this] (double a, double b) { proc.setSelection (a, b); };
-    for (auto* b : { &loadRefBtn, &allBtn, &loadDiBtn, &undoBtn, &abBtn }) addAndMakeVisible (b);
+    for (auto* b : { &loadRefBtn, &allBtn, &stemBtn, &loadDiBtn, &undoBtn, &abBtn }) addAndMakeVisible (b);
+    stemBtn.setButtonText (u ("ТОЛЬКО ГИТАРА"));
+    stemBtn.setTooltip (u ("Выделить гитару из трека нейросетью Demucs и сравнивать только с ней (до 30 с выделения)"));
+    stemBtn.onClick = [this] { proc.setStemWanted (! proc.stemWanted()); updateAll(); };
     for (auto* f : { &previewSw, &recSw, &matchSw }) addAndMakeVisible (f);
     loadRefBtn.setButtonText (u ("ЗАГРУЗИТЬ"));
     loadRefBtn.onClick = [this] { chooseFile (true); };
@@ -328,6 +331,13 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     abBtn.onClick = [this] { proc.match.toggleAB (proc.rig); };
     styleLabel (tuned, 11.0f, juce::Colours::white.withAlpha (0.9f));
     tuned.setJustificationType (juce::Justification::centredTop);
+    addAndMakeVisible (targetKnob);
+    targetKnob.caption = u ("ЦЕЛЬ");
+    targetKnob.setRange (60.0, 95.0, 1.0);
+    targetKnob.setValue (proc.matchTarget, juce::dontSendNotification);
+    targetKnob.setDoubleClickReturnValue (true, 85.0);
+    targetKnob.setTooltip (u ("Цель похожести: подбор делает до 6 попыток, пока не дойдёт до неё (выше — дольше)"));
+    targetKnob.onValueChange = [this] { proc.matchTarget = (float) targetKnob.getValue(); };
 
     styleLabel (status, 12.0f, kLabel);
     styleLabel (footer, 11.0f, kDim);
@@ -372,6 +382,8 @@ void GuitarMatchEditor::toggleMatch()
     if (proc.isRecording()) { proc.stopRecording(); wasRecording = false; }
     juce::String err;
     error.clear();
+    if (proc.separating()) { error = u ("Подожди: ещё выделяю гитару из трека"); updateAll(); return; }
+    proc.match.setTarget (proc.matchTarget);
     if (! proc.match.start (proc.rig, proc.guitarAudio(), proc.guitarRate(), proc.refSelection(), proc.refRate(), proc.refPrint(), err)) error = err;
     updateAll();
 }
@@ -484,9 +496,20 @@ void GuitarMatchEditor::updateAll()
     const bool hasRef = ! proc.refAudio().empty();
     allBtn.setEnabled (hasRef);
     previewSw.setEnabled (hasRef && ! proc.isRecording());
+    stemBtn.setEnabled (hasRef);
+    stemBtn.setToggleState (proc.stemWanted(), juce::dontSendNotification);
+    Theme::setStyle (stemBtn, proc.stemWanted() ? "primary" : "");
     if (hasRef)
-        refInfo.setText (proc.refFile().getFileNameWithoutExtension() + "   " + timeStr (proc.selStart()) + " - " + timeStr (proc.selEnd())
-                         + "  (" + juce::String (proc.selEnd() - proc.selStart(), 1) + u (" с)"), juce::dontSendNotification);
+    {
+        juce::String t = proc.refFile().getFileNameWithoutExtension().substring (0, 22) + "  " + timeStr (proc.selStart()) + " - " + timeStr (proc.selEnd());
+        if (proc.stemWanted())
+        {
+            if (proc.separating()) t << u ("  · выделяю гитару ") << juce::roundToInt (proc.sep.progress() * 100.0f) << "%";
+            else if (proc.stemReady()) t << u ("  · гитара выделена") << (proc.selEnd() - proc.selStart() > Separator::kMaxSec + 0.1 ? u (" (30 с)") : juce::String());
+            else if (proc.stemError().isNotEmpty()) t << "  · " << proc.stemError();
+        }
+        refInfo.setText (t, juce::dontSendNotification);
+    }
     else refInfo.setText ({}, juce::dontSendNotification);
     if (proc.refGainClass() >= 0)
     {
@@ -518,6 +541,7 @@ void GuitarMatchEditor::updateAll()
 
     // подбор
     matchSw.setEnabled (rigOn && ! proc.isRecording());
+    targetKnob.setEnabled (! run);
     undoBtn.setVisible (! run && proc.match.canUndo());
     abBtn.setVisible (! run && proc.match.canUndo());
     abBtn.setButtonText (proc.match.showingBefore() ? u ("БЫЛО") : u ("СТАЛО"));
@@ -541,10 +565,38 @@ void GuitarMatchEditor::timerCallback()
     // запись закончилась сама (30 с) — сохранить
     if (wasRecording && ! proc.isRecording()) proc.stopRecording();
     wasRecording = proc.isRecording();
-    if (proc.isRecording() || FxLibrary::get().isScanning()) updateAll();
+    const bool sepNow = proc.separating();
+    if (proc.isRecording() || FxLibrary::get().isScanning() || sepNow || wasSeparating) updateAll();
+    wasSeparating = sepNow;
     refView.setPlayhead (proc.isPreviewing() ? proc.previewSeconds() : -1.0);
     repaint (meterKnob.expanded (6));
     if (proc.match.isRunning()) repaint (matchLcd.expanded (4));
+}
+
+// ---------------- ручка «ЦЕЛЬ» ----------------
+void PedalKnob::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    const auto txt = b.removeFromBottom (14.0f);
+    const float d = juce::jmin (b.getWidth(), b.getHeight()) - 4.0f;
+    const auto c = b.getCentre();
+    const auto r = juce::Rectangle<float> (d, d).withCentre (c);
+    juce::Path body;
+    body.addEllipse (r);
+    juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 6, { 0, 3 }).drawForPath (g, body);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3a3e), c.x, r.getY(), juce::Colour (0xff111113), c.x, r.getBottom(), false));
+    g.fillPath (body);
+    g.setColour (juce::Colours::white.withAlpha (0.15f));
+    g.drawEllipse (r.reduced (1.0f), 1.0f);
+    const double pos = (getValue() - getMinimum()) / juce::jmax (1e-9, getMaximum() - getMinimum());
+    const float ang = juce::MathConstants<float>::pi * (-0.75f + 1.5f * (float) pos);
+    const float rr = d * 0.5f - 4.0f;
+    g.setColour (isEnabled() ? juce::Colours::white : juce::Colours::grey);
+    g.drawLine (c.x + 0.2f * rr * std::sin (ang), c.y - 0.2f * rr * std::cos (ang),
+                c.x + rr * std::sin (ang), c.y - rr * std::cos (ang), 2.5f);
+    g.setColour (juce::Colours::white.withAlpha (0.9f));
+    g.setFont (Theme::font (10.5f));
+    g.drawText (caption + " " + juce::String (juce::roundToInt (getValue())) + "%", txt, juce::Justification::centred);
 }
 
 // ---------------- рисование ----------------
@@ -558,7 +610,7 @@ void GuitarMatchEditor::paint (juce::Graphics& g)
     g.drawText ("GUITAR MATCH", 28, 14, 260, 24, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (Theme::fontMed (11.0f));
-    g.drawText ("v0.4", 192, 14, 60, 24, juce::Justification::centredLeft);
+    g.drawText ("v0.5", 192, 14, 60, 24, juce::Justification::centredLeft);
 
     // ---- голова усилителя ----
     {
@@ -721,6 +773,7 @@ void GuitarMatchEditor::resized()
         refView.setBounds (p.getX() + 24, p.getY() + 26, p.getWidth() - 48, 112);
         loadRefBtn.setBounds (p.getX() + 24, p.getY() + 150, 130, 28);
         allBtn.setBounds (p.getX() + 162, p.getY() + 150, 110, 28);
+        stemBtn.setBounds (p.getX() + 280, p.getY() + 150, p.getWidth() - 304, 28);
         refInfo.setBounds (p.getX() + 24, p.getY() + 182, p.getWidth() - 48, 18);
         hint.setBounds (p.getX() + 24, p.getY() + 202, p.getWidth() - 48, 18);
         previewSw.setBounds (foot (p));
@@ -738,7 +791,8 @@ void GuitarMatchEditor::resized()
         matchLcd = { p.getX() + 20, p.getY() + 26, p.getWidth() - 40, 100 };
         abBtn.setBounds (p.getX() + 16, p.getY() + 136, 86, 26);
         undoBtn.setBounds (p.getRight() - 102, p.getY() + 136, 86, 26);
-        tuned.setBounds (p.getX() + 14, p.getY() + 166, p.getWidth() - 28, 52);
+        targetKnob.setBounds (p.getX() + 12, p.getY() + 166, 52, 62);
+        tuned.setBounds (p.getX() + 68, p.getY() + 168, p.getWidth() - 80, 52);
         matchSw.setBounds (foot (p));
     }
 }

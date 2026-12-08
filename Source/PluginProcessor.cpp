@@ -22,6 +22,7 @@ GuitarMatchProcessor::GuitarMatchProcessor()
 GuitarMatchProcessor::~GuitarMatchProcessor()
 {
     match.cancel();
+    sep.cancel();
 }
 
 bool GuitarMatchProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -79,15 +80,20 @@ void GuitarMatchProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         juce::SpinLock::ScopedTryLockType sl (refLock);
         if (sl.isLocked() && ! ref.empty())
         {
+            // готова гитара из трека — звучит она, иначе весь трек
+            const bool st = useStem && stemOk && ! stem.empty();
+            const auto& src = st ? stem : ref;
+            const double off = st ? selA * refSr : 0.0;
             const double step = refSr / hostSr;
             double pos = previewPos.load();
-            const double end = juce::jlimit (0.0, (double) ref.size() - 1.0, selB * refSr);
+            const double end = juce::jlimit (0.0, (double) ref.size() - 1.0,
+                                             st ? juce::jmin (selB * refSr, off + (double) stem.size() - 1.0) : selB * refSr);
             for (int i = 0; i < n; ++i)
             {
                 if (pos >= end) pos = selA * refSr;   // по кругу
-                const int k = (int) pos;
-                const float fr = (float) (pos - k);
-                const float v = ref[(size_t) k] + fr * (ref[(size_t) juce::jmin (k + 1, (int) ref.size() - 1)] - ref[(size_t) k]);
+                const int k = juce::jlimit (0, (int) src.size() - 1, (int) (pos - off));
+                const float fr = (float) (pos - off - std::floor (pos - off));
+                const float v = src[(size_t) k] + fr * (src[(size_t) juce::jmin (k + 1, (int) src.size() - 1)] - src[(size_t) k]);
                 for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.setSample (ch, i, v);
                 pos += step;
             }
@@ -135,6 +141,7 @@ bool GuitarMatchProcessor::loadReference (const juce::File& f, juce::String& err
     }
     refPath = f;
     analyseReference();
+    startSeparation();
     return true;
 }
 
@@ -149,13 +156,16 @@ void GuitarMatchProcessor::setSelection (double a, double b)
         const juce::SpinLock::ScopedLockType sl (refLock);
         selA = a; selB = b;
         previewPos = selA * refSr;
+        stemOk = false;
     }
     analyseReference();
+    startSeparation();
 }
 
 std::vector<float> GuitarMatchProcessor::refSelection() const
 {
     if (ref.empty()) return {};
+    if (useStem && stemOk && ! stem.empty()) return stem;
     const int a = juce::jlimit (0, (int) ref.size(), (int) (selA * refSr));
     const int b = juce::jlimit (a, (int) ref.size(), (int) (selB * refSr));
     return std::vector<float> (ref.begin() + a, ref.begin() + b);
@@ -165,13 +175,70 @@ void GuitarMatchProcessor::analyseReference()
 {
     refFp.clear();
     refClass = -1;
-    if (! ref.empty())
+    if (useStem && stemOk && ! stem.empty())
+        refFp = gm::toneFingerprint (stem.data(), (int) stem.size(), refSr);
+    else if (! ref.empty())
     {
         const int a = (int) (selA * refSr), b = juce::jmin ((int) ref.size(), (int) (selB * refSr));
         if (b > a) refFp = gm::toneFingerprint (ref.data() + a, b - a, refSr);
-        if (! refFp.empty()) refClass = gm::gainClass (refFp);
     }
+    if (! refFp.empty()) refClass = gm::gainClass (refFp);
     if (onChanged) onChanged();
+}
+
+// Гитара из выделенного куска (не длиннее Separator::kMaxSec): в фоне, по готовности — пересчёт цели
+void GuitarMatchProcessor::startSeparation()
+{
+    sep.cancel();
+    {
+        const juce::SpinLock::ScopedLockType sl (refLock);
+        stem.clear();
+        stemOk = false;
+    }
+    stemErr.clear();
+    if (! useStem || ref.empty()) return;
+    if (! Separator::modelAvailable()) { stemErr = u ("нет модели Demucs, сравниваю со всем треком"); return; }
+    const int a = juce::jlimit (0, (int) ref.size(), (int) (selA * refSr));
+    const int b = juce::jlimit (a, (int) ref.size(), (int) (juce::jmin (selB, selA + Separator::kMaxSec) * refSr));
+    if (b - a < (int) (0.5 * refSr)) return;
+    std::vector<float> piece (ref.begin() + a, ref.begin() + b);
+    const double sa = selA, sb = selB;
+    match.cancel();
+    sep.start (std::move (piece), refSr, [this, sa, sb] (std::vector<float> g, double rate, juce::String e)
+    {
+        if (sa != selA || sb != selB) return;                 // выделение уже другое
+        if (e.isNotEmpty() || g.empty()) { stemErr = e.isNotEmpty() ? e : u ("гитара не выделилась"); analyseReference(); return; }
+        // обратно в частоту трека
+        std::vector<float> out;
+        if (std::abs (rate - refSr) > 1.0)
+        {
+            const double ratio = rate / refSr;
+            out.resize ((size_t) ((double) g.size() / ratio));
+            juce::LagrangeInterpolator li;
+            li.process (ratio, g.data(), out.data(), (int) out.size());
+        }
+        else out = std::move (g);
+        // тишина (в куске нет гитары) — не годится
+        double e2 = 0.0;
+        for (auto v : out) e2 += (double) v * v;
+        if (out.empty() || e2 / (double) out.size() < 1e-7) { stemErr = u ("в этом куске гитары почти не слышно"); analyseReference(); return; }
+        {
+            const juce::SpinLock::ScopedLockType sl (refLock);
+            stem = std::move (out);
+            stemOk = true;
+        }
+        analyseReference();
+    });
+    if (onChanged) onChanged();
+}
+
+void GuitarMatchProcessor::setStemWanted (bool on)
+{
+    if (useStem == on) return;
+    useStem = on;
+    if (on && ! stemOk) startSeparation();
+    else if (! on) sep.cancel();
+    analyseReference();
 }
 
 void GuitarMatchProcessor::setPreview (bool on)
@@ -244,6 +311,8 @@ void GuitarMatchProcessor::getStateInformation (juce::MemoryBlock& dest)
     x.setAttribute ("ref", refPath.getFullPathName());
     x.setAttribute ("selA", selA);
     x.setAttribute ("selB", selB);
+    x.setAttribute ("stem", useStem);
+    x.setAttribute ("target", (double) matchTarget);
     if (auto e = rig.saveState ("RIG")) x.addChildElement (e.release());
     copyXmlToBinary (x, dest);
 }
@@ -253,6 +322,8 @@ void GuitarMatchProcessor::setStateInformation (const void* data, int size)
     auto x = getXmlFromBinary (data, size);
     if (x == nullptr || ! x->hasTagName ("GUITARMATCH")) return;
     if (auto* e = x->getChildByName ("RIG")) rig.restoreState (*e);
+    useStem = x->getBoolAttribute ("stem", true);
+    matchTarget = (float) x->getDoubleAttribute ("target", 85.0);
     const juce::File f (x->getStringAttribute ("ref"));
     const double a = x->getDoubleAttribute ("selA"), b = x->getDoubleAttribute ("selB");
     auto loadRef = [this, f, a, b]

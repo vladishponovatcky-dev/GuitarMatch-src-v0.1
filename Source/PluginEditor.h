@@ -37,6 +37,15 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
+// Маленькая ручка на педали (чёрная, с белой риской и подписью)
+class PedalKnob : public juce::Slider
+{
+public:
+    PedalKnob() : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox) {}
+    void paint (juce::Graphics&) override;
+    juce::String caption;
+};
+
 class GuitarMatchEditor : public juce::AudioProcessorEditor,
                           public juce::FileDragAndDropTarget,
                           private juce::Timer
@@ -64,7 +73,7 @@ private:
 
     // педаль «референс»
     WaveView refView;
-    juce::TextButton loadRefBtn, allBtn;
+    juce::TextButton loadRefBtn, allBtn, stemBtn;
     Footswitch previewSw;
     juce::Label refInfo, hint;
 
@@ -76,6 +85,8 @@ private:
 
     // педаль «подбор»
     juce::TextButton undoBtn, abBtn;
+    PedalKnob targetKnob;
+    bool wasSeparating = false;
     Footswitch matchSw;
     juce::Label tuned;
 

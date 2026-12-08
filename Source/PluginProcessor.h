@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "FxHost.h"
 #include "ToneMatch.h"
+#include "Separator.h"
 
 // Guitar Match: эффект на гитарный канал FL. Внутри — Guitar Rig 6.
 // Референс (трек) + запись твоей гитары → подбор ручек Guitar Rig.
@@ -46,6 +47,13 @@ public:
     const std::vector<float>& refPrint() const { return refFp; }
     std::vector<float> refSelection() const;              // выделенный кусок (копия)
     int refGainClass() const { return refClass; }
+    // выделение гитары из референса (Demucs)
+    Separator sep;
+    bool stemWanted() const { return useStem; }
+    void setStemWanted (bool on);
+    bool stemReady() const { return stemOk; }               // гитара для текущего выделения готова
+    bool separating() const { return sep.isRunning(); }
+    juce::String stemError() const { return stemErr; }
     void setPreview (bool on);
     bool isPreviewing() const { return previewing.load(); }
     double previewSeconds() const { return previewPos.load() / juce::jmax (1.0, refSr); }
@@ -68,6 +76,7 @@ public:
     std::function<void()> onChanged;                      // окно обновит всё
 
     juce::AudioFormatManager formats;
+    float matchTarget = 85.0f;                            // ручка «ЦЕЛЬ», %
 
 private:
     double hostSr = 44100.0;
@@ -78,6 +87,10 @@ private:
     juce::File refPath;
     double selA = 0.0, selB = 0.0;
     std::vector<float> refFp;
+    std::vector<float> stem;          // гитара из выделенного куска (частота refSr), начиная с selA
+    bool stemOk = false, useStem = true;
+    juce::String stemErr;
+    void startSeparation();
     int refClass = -1;
     juce::SpinLock refLock;
     std::atomic<bool> previewing { false };
