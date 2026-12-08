@@ -36,8 +36,25 @@ with torch.no_grad():
 torch.onnx.export(w, (x,), out + ".fp32.onnx", input_names=["audio"], output_names=["embed"],
                   dynamic_axes={"audio": {2: "T"}}, opset_version=17, dynamo=False)
 
-from onnxruntime.quantization import quantize_dynamic, QuantType
-quantize_dynamic(out + ".fp32.onnx", out, weight_type=QuantType.QInt8, per_channel=True)
+# веса в float16 (файл вдвое меньше), вычисления остаются float32: Cast при загрузке сворачивается ORT
+import onnx
+from onnx import numpy_helper, helper, TensorProto
+m = onnx.load(out + ".fp32.onnx")
+g = m.graph
+new_inits, casts = [], []
+for init in list(g.initializer):
+    arr = numpy_helper.to_array(init)
+    if arr.dtype == np.float32 and arr.size >= 1024:
+        name16 = init.name + "__fp16"
+        new_inits.append(numpy_helper.from_array(arr.astype(np.float16), name16))
+        casts.append(helper.make_node("Cast", [name16], [init.name], to=TensorProto.FLOAT, name=init.name + "__cast"))
+        g.initializer.remove(init)
+g.initializer.extend(new_inits)
+for c in reversed(casts):
+    g.node.insert(0, c)
+onnx.save(m, out)
+import os
+print("size MB:", os.path.getsize(out) / 1e6)
 
 # проверка: насколько int8 совпадает с fp32 и сохраняет ли «расстояния» между разными звуками
 import onnxruntime as ort
