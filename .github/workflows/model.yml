@@ -1,0 +1,32 @@
+name: Export AFx-Rep model
+on:
+  workflow_dispatch:
+  push:
+    paths: [ "tools/export_afx.py", ".github/workflows/model.yml" ]
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Deps
+        run: pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio && pip install torchlibrosa onnx onnxruntime pyyaml
+      - name: Weights (st-ito, Apache-2.0)
+        run: |
+          git clone --depth 1 https://github.com/csteinmetz1/st-ito /tmp/st-ito
+          mkdir w && cd w
+          wget -q -O afx-rep.ckpt https://huggingface.co/csteinmetz1/afx-rep/resolve/main/afx-rep.ckpt
+          wget -q -O config.yaml https://huggingface.co/csteinmetz1/afx-rep/resolve/main/config.yaml
+          cat config.yaml
+      - name: Export
+        run: python tools/export_afx.py /tmp/st-ito w/afx-rep.ckpt w/config.yaml afx-rep.onnx
+      - name: Publish to branch ci-model
+        run: |
+          mkdir pub && cp afx-rep.onnx pub/ && cp /tmp/st-ito/LICENSE pub/AFX-REP-LICENSE.txt && cd pub
+          echo "AFx-Rep (Christian J. Steinmetz, st-ito, Apache-2.0), экспорт в ONNX int8 для Guitar Match" > README.txt
+          git init -q -b ci-model && git add .
+          git -c user.name=ci -c user.email=ci@local commit -qm "model ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-model
