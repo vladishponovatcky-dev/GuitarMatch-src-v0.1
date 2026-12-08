@@ -13,7 +13,8 @@ public:
     static FxLibrary& get();
     juce::AudioPluginFormatManager& formats() { return fm; }
     juce::Array<juce::PluginDescription> effects() const;      // эффекты, без наших плагинов
-    bool findGuitarRig (juce::PluginDescription& out) const;
+    bool findAmp (juce::PluginDescription& out) const;           // Guitar Rig, иначе Archetype
+    static int ampScore (const juce::PluginDescription& d);       // >0 — симулятор усилителя
     bool isScanning() const { return scanner != nullptr; }
     float progress() const { return scanProgress; }
     juce::String currentFile() const { return scanningName; }

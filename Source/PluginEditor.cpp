@@ -249,7 +249,7 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
 
     // ---- голова усилителя ----
     addAndMakeVisible (rigBox);
-    rigBox.setTextWhenNothingSelected (u ("Выбери Guitar Rig 6..."));
+    rigBox.setTextWhenNothingSelected (u ("Выбери Guitar Rig 6 или Archetype..."));
     rigBox.onChange = [this]
     {
         const int i = rigBox.getSelectedId() - 1;
@@ -268,12 +268,12 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     };
     addAndMakeVisible (openBtn);
     openBtn.setButtonText (u ("ОТКРЫТЬ"));
-    openBtn.setTooltip (u ("Открыть окно Guitar Rig"));
+    openBtn.setTooltip (u ("Открыть окно усилителя"));
     Theme::setStyle (openBtn, "primary");
     openBtn.onClick = [this] { openRig(); };
     addAndMakeVisible (scanBtn);
     scanBtn.setButtonText (u ("НАЙТИ ПЛАГИНЫ"));
-    scanBtn.setTooltip (u ("Заново найти установленные VST3 (если Guitar Rig нет в списке)"));
+    scanBtn.setTooltip (u ("Заново найти установленные VST3 (если усилителя нет в списке)"));
     scanBtn.onClick = [this]
     {
         juce::Component::SafePointer<GuitarMatchEditor> safe (this);
@@ -319,7 +319,7 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     diInfo.setJustificationType (juce::Justification::centredTop);
 
     // ---- педаль «подбор» ----
-    matchSw.setTooltip (u ("Подобрать звук Guitar Rig под референс (ещё раз — стоп)"));
+    matchSw.setTooltip (u ("Подобрать звук усилителя под референс (ещё раз — стоп)"));
     matchSw.onClick = [this] { toggleMatch(); };
     undoBtn.setButtonText (u ("ВЕРНУТЬ КАК БЫЛО"));
     undoBtn.onClick = [this] { proc.match.undo (proc.rig); };
@@ -329,7 +329,7 @@ GuitarMatchEditor::GuitarMatchEditor (GuitarMatchProcessor& p) : AudioProcessorE
     styleLabel (status, 12.0f, kLabel);
     styleLabel (footer, 11.0f, kDim);
     footer.setJustificationType (juce::Justification::centredRight);
-    footer.setText (u ("СОХРАНИТЬ ЗВУК: SAVE В ОКНЕ GUITAR RIG"), juce::dontSendNotification);
+    footer.setText (u ("СОХРАНИТЬ ЗВУК: SAVE В ОКНЕ УСИЛИТЕЛЯ"), juce::dontSendNotification);
 
     proc.onChanged = [this] { updateAll(); };
     setSize (1000, 700);
@@ -378,8 +378,12 @@ void GuitarMatchEditor::refreshRigList()
     rigList = FxLibrary::get().effects();
     rigBox.clear (juce::dontSendNotification);
     int sel = 0;
+    bool ampHead = false, otherHead = false;
     for (int i = 0; i < rigList.size(); ++i)
     {
+        const bool amp = FxLibrary::ampScore (rigList[i]) > 0;
+        if (amp && ! ampHead) { rigBox.addSectionHeading (u ("Усилители")); ampHead = true; }
+        if (! amp && ! otherHead) { rigBox.addSectionHeading (u ("Другие эффекты")); otherHead = true; }
         rigBox.addItem (rigList[i].name + (rigList[i].manufacturerName.isNotEmpty() ? "  (" + rigList[i].manufacturerName + ")" : juce::String()), i + 1);
         if (proc.rig.isActive() && rigList[i].fileOrIdentifier == proc.rig.getDescription().fileOrIdentifier
             && rigList[i].name == proc.rig.getDescription().name) sel = i + 1;
@@ -388,11 +392,11 @@ void GuitarMatchEditor::refreshRigList()
     else if (! proc.rig.isActive())
     {
         juce::PluginDescription gr;
-        if (FxLibrary::get().findGuitarRig (gr))
+        if (FxLibrary::get().findAmp (gr))
             for (int i = 0; i < rigList.size(); ++i)
                 if (rigList[i].fileOrIdentifier == gr.fileOrIdentifier && rigList[i].name == gr.name)
                 {
-                    rigBox.setSelectedId (i + 1, juce::sendNotificationAsync);   // сам загрузит Guitar Rig
+                    rigBox.setSelectedId (i + 1, juce::sendNotificationAsync);   // сам загрузит усилитель
                     break;
                 }
     }
@@ -482,8 +486,12 @@ void GuitarMatchEditor::updateAll()
                          + "  (" + juce::String (proc.selEnd() - proc.selStart(), 1) + u (" с)"), juce::dontSendNotification);
     else refInfo.setText ({}, juce::dontSendNotification);
     if (proc.refGainClass() >= 0)
-        hint.setText (u ("Звук: ") + u (classRu (proc.refGainClass())) + u (". Загрузи в Guitar Rig пресет «")
-                      + presetFor (proc.refGainClass()) + u ("» и жми педаль MATCH"), juce::dontSendNotification);
+    {
+        const bool gr = proc.rig.getName().containsIgnoreCase ("Guitar Rig");
+        hint.setText (u ("Звук: ") + u (classRu (proc.refGainClass()))
+                      + (gr ? u (". Загрузи в Guitar Rig пресет «") + presetFor (proc.refGainClass()) + u ("» и жми педаль MATCH")
+                            : u (". Выбери в плагине такой усилитель и жми педаль MATCH")), juce::dontSendNotification);
+    }
     else hint.setText (hasRef ? u ("В выделенном куске почти тишина: выдели место, где играет гитара") : juce::String(), juce::dontSendNotification);
 
     // гитара
@@ -509,12 +517,12 @@ void GuitarMatchEditor::updateAll()
     matchSw.setEnabled (rigOn && ! proc.isRecording());
     undoBtn.setVisible (! run && proc.match.canUndo());
     const auto names = proc.match.tunedNames();
-    tuned.setText (names.isEmpty() ? juce::String() : names.joinIntoString (", "), juce::dontSendNotification);
+    tuned.setText (names.isEmpty() ? proc.match.notice() : names.joinIntoString (", "), juce::dontSendNotification);
 
     juce::String st;
     if (error.isNotEmpty()) st = error;
     else if (lib.isScanning()) st = u ("Ищу плагины: ") + juce::String (juce::roundToInt (lib.progress() * 100.0f)) + "%  " + lib.currentFile();
-    else if (! rigOn) st = rigList.isEmpty() ? u ("Guitar Rig не найден: нажми «Найти плагины»") : u ("Выбери Guitar Rig 6 в списке");
+    else if (! rigOn) st = rigList.isEmpty() ? u ("Усилитель не найден: нажми «Найти плагины»") : u ("Выбери Guitar Rig 6 или Archetype в списке");
     else if (proc.match.status().isNotEmpty()) st = proc.match.status();
     else st = u ("Готов к подбору");
     status.setText (st, juce::dontSendNotification);
@@ -544,7 +552,7 @@ void GuitarMatchEditor::paint (juce::Graphics& g)
     g.drawText ("GUITAR MATCH", 28, 14, 260, 24, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (Theme::fontMed (11.0f));
-    g.drawText ("v0.2", 192, 14, 60, 24, juce::Justification::centredLeft);
+    g.drawText ("v0.3", 192, 14, 60, 24, juce::Justification::centredLeft);
 
     // ---- голова усилителя ----
     {
@@ -611,7 +619,7 @@ void GuitarMatchEditor::paint (juce::Graphics& g)
         g.drawRect (p, 1.0f);
         g.setColour (juce::Colour (0xff1d1d1d));
         g.setFont (Theme::spaced (10.0f));
-        g.drawText ("GUITAR RIG", (int) p.getX() + 22, (int) p.getY() + 4, 200, 14, juce::Justification::centredLeft);
+        g.drawText (u ("УСИЛИТЕЛЬ: GUITAR RIG / ARCHETYPE"), (int) p.getX() + 22, (int) p.getY() + 4, 400, 14, juce::Justification::centredLeft);
         // красный тумблер-индикатор
         auto sw = juce::Rectangle<float> (p.getRight() - 50.0f, p.getCentreY() - 16.0f, 24.0f, 32.0f);
         g.setColour (juce::Colour (0xff111111));

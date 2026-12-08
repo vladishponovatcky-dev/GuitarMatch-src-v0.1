@@ -231,9 +231,16 @@ void Matcher::report (float d)
 bool usefulParamName (const std::string& n)
 {
     if (n.empty() || n == "-" || n.rfind ("param", 0) == 0 || n.rfind ("unused", 0) == 0) return false;
+    if (n == "ir" || n.find (" ir") != std::string::npos || n.rfind ("ir ", 0) == 0) return false;
+    // не трогаем: служебное, переключатели моделей/кабинетов/микрофонов (у многих плагинов смена модели
+    // грузит файлы в фоне — частые переключения роняют хост), стерео/даблер, тюнер
     static const char* bad[] = { "tuner", "metronome", "tape", "loop", "bpm", "tempo", "midi", "preset", "sync",
                                  "solo", "mute", "master", "output", "out level", "bypass", "learn", "click", "beat",
-                                 "record", "play", "speed", "pitch", "transpose", "time sig", "panic" };
+                                 "record", "play", "speed", "pitch", "transpose", "time sig", "panic",
+                                 "mic", "cab", "model", "impulse", "select", "type", "mode", "doubler", "oversampl",
+                                 "quality", "power", "on/off", "enable", "active", "engage", "switch", "position",
+                                 "distance", "pan", "phase", "stereo", "width", "routing", "order", "slot", "page",
+                                 "view", "ui ", "zoom", "lock", "link", "dual", "split" };
     for (auto* b : bad) if (n.find (b) != std::string::npos) return false;
     return true;
 }

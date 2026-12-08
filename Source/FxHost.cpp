@@ -52,24 +52,28 @@ juce::Array<juce::PluginDescription> FxLibrary::effects() const
         if (! d.isInstrument && ! isOurs (d)) out.add (d);
     std::sort (out.begin(), out.end(), [] (const juce::PluginDescription& a, const juce::PluginDescription& b)
     {
+        const bool aa = ampScore (a) > 0, ba = ampScore (b) > 0;   // усилители — первыми
+        if (aa != ba) return aa;
         return a.manufacturerName.compareIgnoreCase (b.manufacturerName) != 0 ? a.manufacturerName.compareIgnoreCase (b.manufacturerName) < 0
                                                                                : a.name.compareIgnoreCase (b.name) < 0;
     });
     return out;
 }
 
-bool FxLibrary::findGuitarRig (juce::PluginDescription& out) const
+// Усилители-симуляторы: Guitar Rig, Archetype (Neural DSP) и т.п.
+int FxLibrary::ampScore (const juce::PluginDescription& d)
+{
+    if (d.isInstrument) return 0;
+    if (d.name.containsIgnoreCase ("Guitar Rig")) return d.name.containsIgnoreCase ("MFX") ? 5 : (d.name.containsIgnoreCase ("Guitar Rig 6") ? 9 : 8);
+    if (d.name.containsIgnoreCase ("Archetype") || d.manufacturerName.containsIgnoreCase ("Neural DSP")) return 7;
+    return 0;
+}
+
+bool FxLibrary::findAmp (juce::PluginDescription& out) const
 {
     int best = 0;
     for (auto& d : list.getTypes())
-    {
-        if (! d.name.containsIgnoreCase ("Guitar Rig")) continue;
-        int score = 1;
-        if (d.name.containsIgnoreCase ("Guitar Rig 6")) score += 2;
-        if (! d.name.containsIgnoreCase ("MFX")) score += 1;
-        if (! d.isInstrument) score += 1;
-        if (score > best) { best = score; out = d; }
-    }
+        if (ampScore (d) > best) { best = ampScore (d); out = d; }
     return best > 0;
 }
 

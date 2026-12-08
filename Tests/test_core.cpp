@@ -126,6 +126,9 @@ int main()
     CHECK (fpOf (sil).empty(), "тишина → пустой отпечаток");
     CHECK (densestStart (riffA.data(), (int) riffA.size(), SR, 1.0) >= 0, "densestStart");
     CHECK (! usefulParamName ("tuner mute") && usefulParamName ("amp gain"), "фильтр ручек");
+    CHECK (! usefulParamName ("cab mic 1 type") && ! usefulParamName ("amp model") && ! usefulParamName ("ir loader")
+           && usefulParamName ("rhythm treble") && usefulParamName ("reverb mix") && usefulParamName ("delay feedback"),
+           "фильтр ручек: модели/кабинеты/микрофоны не трогаем");
 
     std::printf (fails == 0 ? "ALL OK\n" : "%d FAILED\n", fails);
     return fails == 0 ? 0 : 1;
