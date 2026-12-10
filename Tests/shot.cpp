@@ -2,6 +2,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
 
 static void writeWav (const juce::File& f, const std::vector<float>& x, int sr)
 {
@@ -60,6 +62,30 @@ int main (int argc, char** argv)
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
         juce::PNGImageFormat png;
         juce::FileOutputStream os (dir.getChildFile ("shot-loaded.png"));
+        os.setPosition (0); os.truncate();
+        png.writeImageToStream (img, os);
+    }
+    // сквозной прогон с настоящими профилями NAM, если дана папка: GM_NAMDIR=...
+    if (auto* nd = std::getenv ("GM_NAMDIR"))
+    {
+        proc->setLibraryFolder (juce::File (nd));
+        juce::String e2;
+        std::printf ("profiles: %d\n", proc->lib.fileCount());
+        if (! proc->startMatch ({}, e2)) { std::printf ("start failed: %s\n", e2.toRawUTF8()); return 2; }
+        const auto t0 = juce::Time::getMillisecondCounter();
+        while (proc->match.isRunning() && juce::Time::getMillisecondCounter() - t0 < 600000)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            std::printf ("  %3d%%  %s\n", (int) (proc->match.progress() * 100.0f), proc->match.status().toRawUTF8());
+        }
+        std::printf ("indexed %d of %d\n", proc->lib.indexedCount(), proc->lib.size()); for (int i = 0; i < proc->lib.size(); ++i) std::printf ("  %s bad=%d fp=%d\n", proc->lib.entry (i).path.toRawUTF8(), (int) proc->lib.entry (i).bad, (int) proc->lib.entry (i).fp.size());
+        std::printf ("RESULT: %s\n", proc->match.status().toRawUTF8());
+        for (auto& h : proc->match.hits()) std::printf ("  hit %-30s %.1f%%\n", h.name.toRawUTF8(), h.sim);
+        std::printf ("model: %s knobs g%.1f b%.1f m%.1f t%.1f\n", proc->modelName().toRawUTF8(), proc->knobs().inDb, proc->knobs().bass, proc->knobs().mid, proc->knobs().treble);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (proc->createEditor());
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        juce::PNGImageFormat png;
+        juce::FileOutputStream os (dir.getChildFile ("shot-matched.png"));
         os.setPosition (0); os.truncate();
         png.writeImageToStream (img, os);
     }

@@ -8,12 +8,10 @@ GuitarMatchProcessor::GuitarMatchProcessor()
                                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     formats.registerBasicFormats();
-    rig.onChanged = [this]
-    {
-        setLatencySamples (rig.latency());
-        if (onChanged) onChanged();
-    };
     match.onUpdate = [this] { if (onChanged) onChanged(); };
+    match.currentChoice = [this] { return currentChoice(); };
+    match.applyChoice = [this] (const NamMatch::Choice& c) { applyChoice (c); };
+    setLibraryFolder (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Guitar Match").getChildFile ("Captures"));
     // последняя запись гитары
     juce::String err;
     if (guitarFile().existsAsFile()) loadGuitar (guitarFile(), err);
@@ -36,8 +34,11 @@ void GuitarMatchProcessor::prepareToPlay (double sr, int bs)
 {
     hostSr = sr;
     blockSize = bs;
-    rig.prepare (sr, bs);
-    setLatencySamples (rig.latency());
+    mono.assign ((size_t) bs + 64, 0.0f);
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        if (live != nullptr) live->prepare (sr, bs);
+    }
     if (recBuf.size() != (size_t) (kMaxRecSec * sr))
     {
         recording = false;
@@ -54,14 +55,16 @@ void GuitarMatchProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     for (int ch = ins; ch < buffer.getNumChannels(); ++ch) buffer.clear (ch, 0, n);
     if (ins == 1 && buffer.getNumChannels() > 1) buffer.copyFrom (1, 0, buffer, 0, 0, n);
 
-    // уровень входа и запись чистой гитары (до Guitar Rig)
+    // уровень входа и запись чистой гитары (до усилителя)
     float pk = 0.0f;
     const int chs = juce::jmax (1, juce::jmin (2, buffer.getNumChannels()));
+    if ((int) mono.size() < n) mono.resize ((size_t) n);
     for (int i = 0; i < n; ++i)
     {
         float v = 0.0f;
         for (int ch = 0; ch < chs; ++ch) v += buffer.getSample (ch, i);
         v /= (float) chs;
+        mono[(size_t) i] = v;
         pk = juce::jmax (pk, std::abs (v));
         if (recording.load())
         {
@@ -72,7 +75,14 @@ void GuitarMatchProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     }
     inLevel = juce::jmax (pk, inLevel.load() * 0.9f);
 
-    rig.process (buffer, n, getPlayHead());
+    {
+        const juce::SpinLock::ScopedTryLockType sl (chainLock);
+        if (sl.isLocked() && live != nullptr && live->loaded())
+        {
+            live->process (mono.data(), n);
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.copyFrom (ch, 0, mono.data(), n);
+        }
+    }
 
     // прослушивание референса: вместо гитары звучит выделенный кусок трека
     if (previewing.load())
@@ -102,11 +112,125 @@ void GuitarMatchProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     }
 }
 
-// ---------------- Guitar Rig ----------------
-void GuitarMatchProcessor::loadRig (const juce::PluginDescription& d, std::function<void (const juce::String&)> done)
+// ---------------- усилитель NAM ----------------
+void GuitarMatchProcessor::buildLive (const juce::String& path, juce::String& error)
+{
+    auto c = std::make_unique<gm::NamChain>();
+    std::string err;
+    if (! c->load (path.toStdString(), err)) { error = u ("Профиль не открылся: ") + juce::String (err); return; }
+    c->setCab (cabIr, cabRate);
+    c->setKnobs (curKnobs);
+    c->prepare (hostSr, juce::jmax (64, blockSize));
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        std::swap (live, c);
+    }
+    modelPath = path;   // старая цепочка c удаляется вне блокировки
+}
+
+bool GuitarMatchProcessor::loadModel (const juce::File& f, juce::String& error)
+{
+    if (! f.existsAsFile()) { unloadModel(); return false; }
+    juce::String e;
+    buildLive (f.getFullPathName(), e);
+    if (e.isNotEmpty()) { error = e; return false; }
+    if (onChanged) onChanged();
+    return true;
+}
+
+void GuitarMatchProcessor::unloadModel()
+{
+    std::unique_ptr<gm::NamChain> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        std::swap (live, old);
+    }
+    modelPath.clear();
+    if (onChanged) onChanged();
+}
+
+void GuitarMatchProcessor::setKnobs (const gm::ToneKnobs& k)
+{
+    curKnobs = k;
+    const juce::SpinLock::ScopedLockType sl (chainLock);
+    if (live != nullptr) live->setKnobs (k);
+}
+
+void GuitarMatchProcessor::applyChoice (const NamMatch::Choice& c)
+{
+    curKnobs = c.knobs;
+    if (c.path.isEmpty()) { unloadModel(); return; }
+    juce::String e;
+    if (c.path != modelPath) buildLive (c.path, e);
+    else setKnobs (c.knobs);
+    if (onChanged) onChanged();
+}
+
+juce::Array<juce::File> GuitarMatchProcessor::cabFiles() const { return cabList; }
+
+void GuitarMatchProcessor::rescanCabs()
+{
+    cabList.clear();
+    const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Guitar Match").getChildFile ("Cabs");
+    docs.createDirectory();
+    for (auto d : { docs, lib.folder().getChildFile ("Cabs") })
+        if (d.isDirectory())
+            for (auto& f : d.findChildFiles (juce::File::findFiles, true, "*.wav"))
+                cabList.addIfNotAlreadyThere (f);
+}
+
+void GuitarMatchProcessor::setLibraryFolder (const juce::File& dir)
 {
     match.cancel();
-    rig.load (d, std::move (done));
+    dir.createDirectory();
+    lib.setFolder (dir);
+    rescanCabs();
+    if (cabSel >= cabList.size()) cabSel = -1;
+    if (onChanged) onChanged();
+}
+
+void GuitarMatchProcessor::setCab (int index)
+{
+    cabSel = (index >= 0 && index < cabList.size()) ? index : -1;
+    cabIr.clear();
+    if (cabSel >= 0)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (cabList[cabSel]));
+        if (r != nullptr && r->lengthInSamples > 16)
+        {
+            cabRate = r->sampleRate > 0 ? r->sampleRate : 48000.0;
+            const int len = (int) juce::jmin<juce::int64> (r->lengthInSamples, (juce::int64) (0.5 * cabRate));
+            juce::AudioBuffer<float> b ((int) juce::jmax (1u, r->numChannels), len);
+            r->read (&b, 0, len, 0, true, true);
+            cabIr.assign ((size_t) len, 0.0f);
+            for (int i = 0; i < len; ++i) cabIr[(size_t) i] = b.getSample (0, i);
+        }
+    }
+    match.cancel();
+    const juce::SpinLock::ScopedLockType sl (chainLock);
+    if (live != nullptr) { live->setCab (cabIr, cabRate); live->reset(); }
+    if (onChanged) onChanged();
+}
+
+void GuitarMatchProcessor::cabData (std::vector<float>& ir, double& rate, juce::String& key) const
+{
+    ir = cabIr;
+    rate = cabRate;
+    key = cabSel >= 0 ? cabList[cabSel].getFullPathName() + "#" + juce::String (cabList[cabSel].getSize()) : juce::String ("-");
+}
+
+bool GuitarMatchProcessor::startMatch (juce::String tunePath, juce::String& error)
+{
+    NamMatch::Input in;
+    in.guitar = di;
+    in.rate = diSr;
+    in.refSlice = refSelection();
+    in.refRate = refSr;
+    in.targetFp = refFp;
+    cabData (in.ir, in.irRate, in.cabKey);
+    in.tunePath = tunePath;
+    in.target = matchTarget;
+    return match.start (in, error);
 }
 
 // ---------------- чтение файлов ----------------
@@ -313,7 +437,13 @@ void GuitarMatchProcessor::getStateInformation (juce::MemoryBlock& dest)
     x.setAttribute ("selB", selB);
     x.setAttribute ("stem", useStem);
     x.setAttribute ("target", (double) matchTarget);
-    if (auto e = rig.saveState ("RIG")) x.addChildElement (e.release());
+    x.setAttribute ("model", modelPath);
+    x.setAttribute ("lib", lib.folder().getFullPathName());
+    x.setAttribute ("cab", cabSel >= 0 ? cabList[cabSel].getFullPathName() : juce::String());
+    x.setAttribute ("gain", (double) curKnobs.inDb);
+    x.setAttribute ("bass", (double) curKnobs.bass);
+    x.setAttribute ("mid", (double) curKnobs.mid);
+    x.setAttribute ("treble", (double) curKnobs.treble);
     copyXmlToBinary (x, dest);
 }
 
@@ -321,7 +451,20 @@ void GuitarMatchProcessor::setStateInformation (const void* data, int size)
 {
     auto x = getXmlFromBinary (data, size);
     if (x == nullptr || ! x->hasTagName ("GUITARMATCH")) return;
-    if (auto* e = x->getChildByName ("RIG")) rig.restoreState (*e);
+    {
+        const juce::File libDir (x->getStringAttribute ("lib"));
+        if (libDir.isDirectory() && libDir != lib.folder()) setLibraryFolder (libDir);
+        const juce::File cab (x->getStringAttribute ("cab"));
+        if (cab.existsAsFile()) { const int i = cabList.indexOf (cab); if (i >= 0) setCab (i); }
+        curKnobs.inDb = (float) x->getDoubleAttribute ("gain");
+        curKnobs.bass = (float) x->getDoubleAttribute ("bass");
+        curKnobs.mid = (float) x->getDoubleAttribute ("mid");
+        curKnobs.treble = (float) x->getDoubleAttribute ("treble");
+        const juce::File model (x->getStringAttribute ("model"));
+        auto loadM = [this, model] { juce::String e; if (model.existsAsFile()) loadModel (model, e); };
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread()) loadM();
+        else juce::MessageManager::callAsync (loadM);
+    }
     useStem = x->getBoolAttribute ("stem", true);
     matchTarget = (float) x->getDoubleAttribute ("target", 85.0);
     const juce::File f (x->getStringAttribute ("ref"));

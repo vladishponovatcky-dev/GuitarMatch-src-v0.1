@@ -2,7 +2,7 @@
 #include "PluginProcessor.h"
 #include "Theme.h"
 
-// Дизайн «педалборд»: голова усилителя с Guitar Rig сверху, три цветные педали снизу.
+// Дизайн «педалборд»: голова усилителя с библиотекой профилей NAM сверху, три цветные педали снизу.
 
 // Осциллограмма на «ЖК-экране» педали; у референса — выделение мышью
 class WaveView : public juce::Component
@@ -65,11 +65,21 @@ private:
     GuitarMatchProcessor& proc;
     Theme::LookAndFeel laf;
 
-    // голова усилителя: Guitar Rig
-    juce::ComboBox rigBox;
-    juce::TextButton scanBtn, openBtn;
-    juce::Array<juce::PluginDescription> rigList;
-    std::unique_ptr<FxWindow> rigWin;
+    // голова усилителя: профили NAM
+    juce::ComboBox cabBox;
+    juce::TextButton folderBtn;
+    juce::Label libInfo;
+    struct HitModel : public juce::ListBoxModel
+    {
+        explicit HitModel (GuitarMatchEditor& e) : ed (e) {}
+        int getNumRows() override;
+        void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+        void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+        void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+        GuitarMatchEditor& ed;
+    } hitModel { *this };
+    juce::ListBox hitBox { {}, &hitModel };
+    void fillCabBox();
 
     // педаль «референс»
     WaveView refView;
@@ -97,8 +107,6 @@ private:
     int lastRefSize = -1, lastDiSize = -1;
     bool wasRecording = false;
 
-    void refreshRigList();
-    void openRig();
     void chooseFile (bool reference);
     void loadRef (const juce::File& f);
     void updateAll();

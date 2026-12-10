@@ -1,8 +1,9 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
-#include "FxHost.h"
-#include "ToneMatch.h"
+#include "CaptureLibrary.h"
+#include "NamMatch.h"
+#include "Amp/NamChain.h"
 #include "Separator.h"
 
 // Guitar Match: эффект на гитарный канал FL. Внутри — Guitar Rig 6.
@@ -32,9 +33,24 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
-    // ---- Guitar Rig ----
-    FxSlot rig;
-    void loadRig (const juce::PluginDescription& d, std::function<void (const juce::String&)> done);
+    // ---- усилитель NAM ----
+    CaptureLibrary lib;
+    bool loadModel (const juce::File& f, juce::String& error);   // в живую цепочку; пустой файл — выключить
+    void unloadModel();
+    bool modelActive() const { return modelPath.isNotEmpty(); }
+    juce::String modelName() const { return modelPath.isEmpty() ? juce::String() : CaptureLibrary::niceName (modelPath); }
+    juce::String currentModelPath() const { return modelPath; }
+    gm::ToneKnobs knobs() const { return curKnobs; }
+    void setKnobs (const gm::ToneKnobs& k);
+    NamMatch::Choice currentChoice() const { return { modelPath, curKnobs }; }
+    void applyChoice (const NamMatch::Choice& c);
+    void setLibraryFolder (const juce::File& dir);
+    // кабинеты (IR .wav): папки Документы\Guitar Match\Cabs и <библиотека>\Cabs
+    juce::Array<juce::File> cabFiles() const;
+    int cabIndex() const { return cabSel; }                       // -1 — без кабинета
+    void setCab (int index);
+    void cabData (std::vector<float>& ir, double& rate, juce::String& key) const;
+    bool startMatch (juce::String tunePath, juce::String& error);
 
     // ---- референс (поток сообщений) ----
     bool loadReference (const juce::File& f, juce::String& error);
@@ -71,11 +87,12 @@ public:
     float inputLevel() const { return inLevel.load(); }
 
     // ---- подбор ----
-    ToneMatch match;
+    NamMatch match { lib };
     double sampleRate() const { return hostSr; }
     std::function<void()> onChanged;                      // окно обновит всё
 
     juce::AudioFormatManager formats;
+    void rescanCabs();
     float matchTarget = 85.0f;                            // ручка «ЦЕЛЬ», %
 
 private:
@@ -91,6 +108,17 @@ private:
     bool stemOk = false, useStem = true;
     juce::String stemErr;
     void startSeparation();
+
+    std::unique_ptr<gm::NamChain> live;
+    juce::SpinLock chainLock;
+    juce::String modelPath;
+    gm::ToneKnobs curKnobs;
+    juce::Array<juce::File> cabList;
+    int cabSel = -1;
+    std::vector<float> cabIr;
+    double cabRate = 48000.0;
+    std::vector<float> mono;
+    void buildLive (const juce::String& path, juce::String& error);
     int refClass = -1;
     juce::SpinLock refLock;
     std::atomic<bool> previewing { false };
