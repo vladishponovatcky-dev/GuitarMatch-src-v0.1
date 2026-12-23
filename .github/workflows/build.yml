@@ -1,6 +1,13 @@
 name: Build VST3 (Windows)
 on: [push, workflow_dispatch]
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No keys or .env files in the code
+        run: bash tools/ci/secrets.sh
+
   core-tests:
     runs-on: ubuntu-latest
     steps:

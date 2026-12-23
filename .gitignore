@@ -1,2 +1,8 @@
 build/
 test_core
+
+.env
+.env.*
+*.pem
+*.p12
+*.pfx

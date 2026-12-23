@@ -447,28 +447,46 @@ void GuitarMatchProcessor::getStateInformation (juce::MemoryBlock& dest)
     copyXmlToBinary (x, dest);
 }
 
+namespace
+{
+// Проект мог прислать кто угодно. Сетевой путь заставил бы Windows подключиться к чужому компьютеру
+// и отправить туда данные входа, поэтому из проекта открываем файлы только с этого компьютера.
+juce::File localFile (const juce::String& path)
+{
+    const auto p = path.replaceCharacter ('/', '\\');
+    if (path.length() > 4096 || p.startsWith ("\\\\") || ! juce::File::isAbsolutePath (path)) return {};
+    return juce::File (path);
+}
+
+float number (const juce::XmlElement& x, const char* id, double lo, double hi, double fallback)
+{
+    const double v = x.getDoubleAttribute (id, fallback);
+    return (float) (std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback);
+}
+}
+
 void GuitarMatchProcessor::setStateInformation (const void* data, int size)
 {
     auto x = getXmlFromBinary (data, size);
     if (x == nullptr || ! x->hasTagName ("GUITARMATCH")) return;
     {
-        const juce::File libDir (x->getStringAttribute ("lib"));
+        const auto libDir = localFile (x->getStringAttribute ("lib"));
         if (libDir.isDirectory() && libDir != lib.folder()) setLibraryFolder (libDir);
-        const juce::File cab (x->getStringAttribute ("cab"));
+        const auto cab = localFile (x->getStringAttribute ("cab"));
         if (cab.existsAsFile()) { const int i = cabList.indexOf (cab); if (i >= 0) setCab (i); }
-        curKnobs.inDb = (float) x->getDoubleAttribute ("gain");
-        curKnobs.bass = (float) x->getDoubleAttribute ("bass");
-        curKnobs.mid = (float) x->getDoubleAttribute ("mid");
-        curKnobs.treble = (float) x->getDoubleAttribute ("treble");
-        const juce::File model (x->getStringAttribute ("model"));
+        curKnobs.inDb = number (*x, "gain", -60.0, 60.0, 0.0);
+        curKnobs.bass = number (*x, "bass", -60.0, 60.0, 0.0);
+        curKnobs.mid = number (*x, "mid", -60.0, 60.0, 0.0);
+        curKnobs.treble = number (*x, "treble", -60.0, 60.0, 0.0);
+        const auto model = localFile (x->getStringAttribute ("model"));
         auto loadM = [this, model] { juce::String e; if (model.existsAsFile()) loadModel (model, e); };
         if (juce::MessageManager::getInstance()->isThisTheMessageThread()) loadM();
         else juce::MessageManager::callAsync (loadM);
     }
     useStem = x->getBoolAttribute ("stem", true);
-    matchTarget = (float) x->getDoubleAttribute ("target", 85.0);
-    const juce::File f (x->getStringAttribute ("ref"));
-    const double a = x->getDoubleAttribute ("selA"), b = x->getDoubleAttribute ("selB");
+    matchTarget = number (*x, "target", 60.0, 95.0, 85.0);
+    const auto f = localFile (x->getStringAttribute ("ref"));
+    const double a = number (*x, "selA", 0.0, 86400.0, 0.0), b = number (*x, "selB", 0.0, 86400.0, 0.0);
     auto loadRef = [this, f, a, b]
     {
         juce::String err;
